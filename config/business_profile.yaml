@@ -1,0 +1,9 @@
+# Synthetic business used for development and evaluation.
+name: Brightwell Facility Services
+services:
+  - Office cleaning
+  - Window cleaning
+  - Floor care
+  - Post-construction cleaning
+service_area: Greater Brightwell region
+reply_tone: Friendly, professional and concise

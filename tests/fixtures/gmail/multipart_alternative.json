@@ -1,0 +1,46 @@
+{
+  "id": "msg-1",
+  "threadId": "thread-1",
+  "internalDate": "1790000000000",
+  "payload": {
+    "mimeType": "multipart/alternative",
+    "filename": "",
+    "headers": [
+      {
+        "name": "From",
+        "value": "Ada Example <ada@example.com>"
+      },
+      {
+        "name": "Message-ID",
+        "value": "<fixture-1@example.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "Office cleaning quote"
+      }
+    ],
+    "body": {
+      "size": 0
+    },
+    "parts": [
+      {
+        "mimeType": "text/plain",
+        "filename": "",
+        "headers": [],
+        "body": {
+          "size": 50,
+          "data": "SGVsbG8sDQpXZSBuZWVkIGEgcXVvdGUgZm9yIG91ciBjYWbDqS4NClRoYW5rcywgQWRh"
+        }
+      },
+      {
+        "mimeType": "text/html",
+        "filename": "",
+        "headers": [],
+        "body": {
+          "size": 231,
+          "data": "PGh0bWw-PGhlYWQ-PHRpdGxlPklnbm9yZWQgdGl0bGU8L3RpdGxlPjxzdHlsZT5wIHtjb2xvcjogcmVkfTwvc3R5bGU-PC9oZWFkPjxib2R5PjxwPkhlbGxvICZhbXA7IHdlbGNvbWUsPC9wPjxkaXY-V2UgbmVlZCAgIGEgcXVvdGUuPC9kaXY-PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pjx1bD48bGk-T2ZmaWNlczwvbGk-PGxpPldpbmRvd3M8L2xpPjwvdWw-VGhhbmtzPGJyPkFkYTwvYm9keT48L2h0bWw-"
+        }
+      }
+    ]
+  }
+}

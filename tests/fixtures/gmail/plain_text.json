@@ -1,0 +1,27 @@
+{
+  "id": "msg-1",
+  "threadId": "thread-1",
+  "internalDate": "1790000000000",
+  "payload": {
+    "mimeType": "text/plain",
+    "filename": "",
+    "headers": [
+      {
+        "name": "From",
+        "value": "Ada Example <ada@example.com>"
+      },
+      {
+        "name": "Message-ID",
+        "value": "<fixture-1@example.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "Office cleaning quote"
+      }
+    ],
+    "body": {
+      "size": 50,
+      "data": "SGVsbG8sDQpXZSBuZWVkIGEgcXVvdGUgZm9yIG91ciBjYWbDqS4NClRoYW5rcywgQWRh"
+    }
+  }
+}
