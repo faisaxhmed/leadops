@@ -27,9 +27,10 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not integration' --strict-markers"
+pythonpath = ["tests/support"]
+addopts = "-p live_gate -m 'not integration' --strict-markers"
 markers = [
-    "integration: calls real external APIs; excluded from the default test run",
+    "integration: calls real external APIs; runs only with -m integration and LEADOPS_LIVE=1",
 ]
 
 [tool.ruff]
@@ -38,3 +39,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["live_opt_in", "live_gate", "network_guard"]

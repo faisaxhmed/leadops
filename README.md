@@ -48,23 +48,40 @@ uv run python -m leadops.mcp_servers.crm_server --mode read
 
 CRM tools never return email addresses, phone numbers or free-text fields. `leadops.mcp_client` starts a server and discovers its tools; servers receive only `GMAIL_*` and `SF_*` variables from the parent environment.
 
-## Smoke checks
-
-These call the real services and are run manually, from the repository root.
-
-```
-uv run python scripts/smoke_gmail.py
-uv run python scripts/smoke_salesforce.py
-uv run python scripts/smoke_mcp.py
-```
-
-The Gmail check needs at least one synthetic email matching `GMAIL_LEAD_QUERY`, by default one with the label `leadops-inbound`. `smoke_mcp.py` starts both MCP servers in read mode and expects these synthetic records in the org: Account "Fjordline Dental" (Type Customer) with Contact "Lars Berg", Lead "Ingvild Larsen" at "Bryggen Consulting", and Lead "Test Percent" at "100% Clean". The scripts exit non-zero on failure, and the Salesforce script prints what to fix when a check fails because of org configuration.
-
-## Tests
+## Tests (offline)
 
 ```
 uv run pytest -q
 uv run ruff check .
 ```
 
-The default test run is offline. Tests that call real APIs are marked `integration` and are excluded by default.
+The default test run never contacts Gmail, Salesforce or any other external service:
+
+- A network guard blocks every connection and DNS lookup except to the loopback interface, in the test process and in every Python child process the tests start, including the MCP servers. A blocked attempt fails the test even if the code under test catches the error.
+- Tests run from a temporary directory with `.env` loading turned off, and with every `SF_*`, `GMAIL_*` and `ANTHROPIC_*` variable removed from the environment, so real credentials cannot be picked up.
+- Security tests, such as the SOQL and Gmail query injection cases, run in this offline suite.
+
+To also keep `uv` itself from downloading packages, run `uv run --offline pytest -q`.
+
+## Live checks (opt-in)
+
+Anything that calls the real services needs an explicit opt-in: the environment variable `LEADOPS_LIVE=1`. Without it, live tests are skipped and the smoke scripts exit with code 2 before loading any configuration.
+
+Live pytest tests are marked `integration`. They are deselected by default and run only when they are selected and the variable is set:
+
+```
+LEADOPS_LIVE=1 uv run pytest -m integration          # bash
+$env:LEADOPS_LIVE = "1"; uv run pytest -m integration  # PowerShell
+```
+
+The smoke scripts are run manually, from the repository root:
+
+```
+LEADOPS_LIVE=1 uv run python scripts/smoke_gmail.py
+LEADOPS_LIVE=1 uv run python scripts/smoke_salesforce.py
+LEADOPS_LIVE=1 uv run python scripts/smoke_mcp.py
+```
+
+In PowerShell, set `$env:LEADOPS_LIVE = "1"` first and remove it afterwards with `Remove-Item Env:LEADOPS_LIVE`.
+
+The Gmail check needs at least one synthetic email matching `GMAIL_LEAD_QUERY`, by default one with the label `leadops-inbound`. `smoke_mcp.py` starts both MCP servers in read mode and expects these synthetic records in the org: Account "Fjordline Dental" (Type Customer) with Contact "Lars Berg", Lead "Ingvild Larsen" at "Bryggen Consulting", and Lead "Test Percent" at "100% Clean". The scripts exit non-zero on failure, and the Salesforce script prints what to fix when a check fails because of org configuration.

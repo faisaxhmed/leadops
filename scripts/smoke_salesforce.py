@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from leadops.config import Settings
 from leadops.integrations.salesforce_adapter import SalesforceAdapter, SalesforceAPIError
 
+from live_opt_in import NOT_CONFIRMED_EXIT_CODE, live_run_confirmed
+
 _LEAD_QUERY = "SELECT Id, Name, Company, Status FROM Lead ORDER BY CreatedDate DESC LIMIT 5"
 _LEAD_FIELD = "LeadOps_Key__c"
 _TASK_FIELD = "LeadOps_Action_Key__c"
@@ -83,6 +85,8 @@ def _check_task_field(adapter: SalesforceAdapter) -> bool:
 
 
 def main() -> int:
+    if not live_run_confirmed("the real Salesforce org"):
+        return NOT_CONFIRMED_EXIT_CODE
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     adapter = SalesforceAdapter(Settings())
     try:

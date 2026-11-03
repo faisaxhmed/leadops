@@ -18,6 +18,8 @@ from leadops.crm.search import parse_search_criteria
 from leadops.integrations.salesforce_adapter import SalesforceAdapter, escape_soql_string
 from leadops.mcp_client import ServerName, open_session
 
+from live_opt_in import NOT_CONFIRMED_EXIT_CODE, live_run_confirmed
+
 _READ_TOOLS: dict[ServerName, set[str]] = {
     "mail": {"list_new_enquiries", "get_enquiry", "get_sender_history"},
     "crm": {"search_crm", "get_crm_record", "get_crm_activity"},
@@ -151,6 +153,8 @@ async def _run() -> int:
 
 
 def main() -> int:
+    if not live_run_confirmed("the real Gmail test account and Salesforce org"):
+        return NOT_CONFIRMED_EXIT_CODE
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     return anyio.run(_run)
 

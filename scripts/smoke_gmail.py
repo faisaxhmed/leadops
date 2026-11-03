@@ -8,6 +8,8 @@ from googleapiclient.errors import HttpError
 from leadops.config import Settings
 from leadops.integrations.gmail_adapter import GmailAdapter, GmailAuthError
 
+from live_opt_in import NOT_CONFIRMED_EXIT_CODE, live_run_confirmed
+
 _MAX_MESSAGES = 5
 _PREVIEW_LENGTH = 80
 _EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
@@ -19,6 +21,8 @@ def _printable(text: str) -> str:
 
 
 def main() -> int:
+    if not live_run_confirmed("the real Gmail test account"):
+        return NOT_CONFIRMED_EXIT_CODE
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     settings = Settings()
     adapter = GmailAdapter(settings)
