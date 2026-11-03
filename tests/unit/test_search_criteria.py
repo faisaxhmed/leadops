@@ -1,0 +1,157 @@
+import traceback
+
+import pytest
+from pydantic import ValidationError
+
+from leadops.crm.search import SearchCriteria, SearchValidationError, parse_search_criteria
+
+pytestmark = pytest.mark.xfail(raises=NotImplementedError, reason="not implemented yet")
+
+FREE_MAIL_DOMAINS = ["gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com"]
+
+
+def rejection(**raw: object) -> SearchValidationError:
+    with pytest.raises(SearchValidationError) as info:
+        parse_search_criteria(**raw)
+    assert info.value.problem
+    return info.value
+
+
+def test_email_is_trimmed_and_lowercased() -> None:
+    criteria = parse_search_criteria(email="  Ingvild@Bryggen.no ")
+
+    assert isinstance(criteria, SearchCriteria)
+    assert criteria.email == "ingvild@bryggen.no"
+
+
+def test_unset_fields_stay_empty() -> None:
+    criteria = parse_search_criteria(email="ingvild@bryggen.no")
+
+    assert criteria.email_domain is None
+    assert criteria.company is None
+    assert criteria.name is None
+
+
+def test_several_criteria_can_be_given_together() -> None:
+    criteria = parse_search_criteria(email="ingvild@bryggen.no", company="Bryggen Consulting")
+
+    assert criteria.email == "ingvild@bryggen.no"
+    assert criteria.company == "Bryggen Consulting"
+
+
+def test_email_domain_is_lowercased() -> None:
+    assert parse_search_criteria(email_domain="Bryggen-Consulting.NO").email_domain == (
+        "bryggen-consulting.no"
+    )
+
+
+def test_free_mail_address_is_allowed_as_exact_email() -> None:
+    assert parse_search_criteria(email="kari-synthetic@gmail.com").email == "kari-synthetic@gmail.com"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {},
+        {"email": None, "email_domain": None, "company": None, "name": None},
+        {"email": "", "email_domain": "", "company": "", "name": ""},
+        {"email": "   ", "email_domain": " \t ", "company": "  ", "name": " "},
+    ],
+)
+def test_missing_or_empty_criteria_are_rejected(raw: dict[str, object]) -> None:
+    rejection(**raw)
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "ingvild.bryggen.no",
+        "ingvild@larsen@bryggen.no",
+        "@bryggen.no",
+        "ingvild@localhost",
+        "a" * 244 + "@bryggen.no",
+    ],
+)
+def test_invalid_email_is_rejected(email: str) -> None:
+    assert rejection(email=email).field == "email"
+
+
+def test_email_of_254_characters_is_accepted() -> None:
+    email = "a" * 243 + "@bryggen.no"
+
+    assert len(email) == 254
+    assert parse_search_criteria(email=email).email == email
+
+
+@pytest.mark.parametrize("domain", [*FREE_MAIL_DOMAINS, "Gmail.COM"])
+def test_free_mail_domain_is_rejected(domain: str) -> None:
+    assert rejection(email_domain=domain).field == "email_domain"
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["@bryggen.no", "ingvild@bryggen.no", "localhost", "bryggen_no.no", "bryggen.no;x", "a b.no"],
+)
+def test_invalid_email_domain_is_rejected(domain: str) -> None:
+    assert rejection(email_domain=domain).field == "email_domain"
+
+
+@pytest.mark.parametrize("field", ["company", "name"])
+@pytest.mark.parametrize("value", ["Ab", "A" * 100])
+def test_company_and_name_accept_2_to_100_characters(field: str, value: str) -> None:
+    assert getattr(parse_search_criteria(**{field: value}), field) == value
+
+
+@pytest.mark.parametrize("field", ["company", "name"])
+@pytest.mark.parametrize("value", ["A", "A" * 101])
+def test_company_and_name_outside_2_to_100_characters_are_rejected(field: str, value: str) -> None:
+    assert rejection(**{field: value}).field == field
+
+
+def test_company_with_percent_is_kept_literally() -> None:
+    assert parse_search_criteria(company="100% Clean").company == "100% Clean"
+
+
+def test_quote_injection_text_is_kept_as_a_plain_value() -> None:
+    assert parse_search_criteria(company="x' OR Name != '").company == "x' OR Name != '"
+
+
+def test_non_ascii_letters_are_accepted() -> None:
+    criteria = parse_search_criteria(company="Ålesund Rør AS", name="Bjørn Ødegaard")
+
+    assert criteria.company == "Ålesund Rør AS"
+    assert criteria.name == "Bjørn Ødegaard"
+
+
+@pytest.mark.parametrize("control", ["\x00", "\n", "\x1b", "\x7f"])
+@pytest.mark.parametrize(
+    ("field", "template"),
+    [
+        ("email", "ingvild{}@bryggen.no"),
+        ("email_domain", "bryggen{}.no"),
+        ("company", "Bryggen{}Consulting"),
+        ("name", "Ingvild{}Larsen"),
+    ],
+)
+def test_control_characters_are_rejected(field: str, template: str, control: str) -> None:
+    assert rejection(**{field: template.format(control)}).field == field
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("email", "zq7marker@@bryggen.no"),
+        ("email_domain", "zq7marker@bryggen.no"),
+        ("company", "zq7marker" + "x" * 100),
+        ("name", "zq7marker\x00"),
+    ],
+)
+def test_rejection_does_not_echo_the_input(field: str, value: str) -> None:
+    error = rejection(**{field: value})
+
+    rendered = "".join(traceback.format_exception(error))
+    assert error.field == field
+    assert value not in rendered
+    assert "zq7marker" not in rendered
+    assert not isinstance(error.__cause__, ValidationError)
+    assert "ValidationError" not in rendered

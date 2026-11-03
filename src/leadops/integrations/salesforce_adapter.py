@@ -162,6 +162,11 @@ class SalesforceAdapter:
         logger.info("Salesforce query returned %d records", len(records))
         return records
 
+    def count(self, soql: str) -> int:
+        """Run a SELECT COUNT() query and return the number of matching records."""
+        page = self._get(f"/services/data/v{self.api_version}/query", {"q": soql})
+        return page["totalSize"]
+
     def describe_sobject(self, name: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
             raise ValueError("Invalid sObject name")
