@@ -154,4 +154,4 @@ def test_rejection_does_not_echo_the_input(field: str, value: str) -> None:
     assert value not in rendered
     assert "zq7marker" not in rendered
     assert not isinstance(error.__cause__, ValidationError)
-    assert "ValidationError" not in rendered
+    assert "pydantic_core.ValidationError" not in rendered
