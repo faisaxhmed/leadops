@@ -17,6 +17,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
 from leadops.config import Settings
+from leadops.email_address import InvalidEmailError, parse_email
 from leadops.integrations.gmail_adapter import GmailAdapter, GmailAuthError, RawEmail
 from leadops.mcp_servers.toolsets import READ_ONLY, ToolsetMode, parse_mode
 
@@ -24,9 +25,6 @@ logger = logging.getLogger(__name__)
 
 MAX_HISTORY_SUBJECT_LENGTH = 120
 
-# Restricted to characters with no meaning in Gmail search syntax, so the address
-# cannot add search operators to the query it is placed in.
-_SENDER_PATTERN = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 _MESSAGE_ID_PATTERN = re.compile(r"[A-Za-z0-9]{1,64}")
 
 
@@ -61,6 +59,14 @@ def _check_message_id(message_id: str) -> None:
         raise ToolError("message_id must be a Gmail message ID")
 
 
+def _identity(address: str) -> str | None:
+    """Identity of a From address, or None when it is not a valid address."""
+    try:
+        return parse_email(address).identity
+    except InvalidEmailError:
+        return None
+
+
 def create_server(
     mode: ToolsetMode, mail: Callable[[], MailReader], lead_query: Callable[[], str]
 ) -> FastMCP:
@@ -85,13 +91,17 @@ def create_server(
         sender_email: str, max_results: Annotated[int, Field(ge=1, le=20)] = 10
     ) -> list[SenderMessage]:
         """List earlier emails from the enquiry's sender: IDs, dates and short subjects only."""
-        sender = sender_email.strip().lower()
-        if len(sender) > 254 or not _SENDER_PATTERN.fullmatch(sender):
-            raise ToolError("sender_email must be a plain email address")
+        try:
+            sender = parse_email(sender_email.strip())
+        except InvalidEmailError:
+            raise ToolError("sender_email must be a plain email address") from None
 
         with _mail_errors():
             reader = mail()
-            message_ids = reader.list_message_ids(f"from:{sender}", max_results)
+            # Valid addresses may contain characters that are Gmail search operators
+            # ({, }, |, -). Quoted, they are matched literally; a validated address
+            # never contains a quote, so it cannot end the quoted part early.
+            message_ids = reader.list_message_ids(f'from:"{sender.normalized}"', max_results)
             history = [reader.get_message(message_id) for message_id in message_ids]
         return [
             SenderMessage(
@@ -101,8 +111,9 @@ def create_server(
                 received_at=email.received_at,
             )
             for email in history
-            # Gmail's from: operator also matches display names, so the address is re-checked.
-            if email.from_address.lower() == sender
+            # Gmail's from: operator also matches display names and ignores case, so
+            # every message is re-checked by address identity (see email_address).
+            if _identity(email.from_address) == sender.identity
         ]
 
     return server

@@ -103,6 +103,66 @@ def test_email_domain_matches_addresses_ending_in_the_domain() -> None:
         assert not like_matches(pattern, "ingvild@bryggen.no.example")
 
 
+ANY_OF_SHAPE = re.compile(
+    r"SELECT (?P<fields>[\w., ]+) FROM (?P<sobject>\w+) "
+    r"WHERE \((?P<field>\w+) (?P<operator>=|LIKE) '' OR (?P=field) (?P=operator) ''\) "
+    r"LIMIT 10"
+)
+
+
+def parsed_any_of(query: SoqlQuery) -> tuple[dict[str, str], list[str]]:
+    """Check a query with two conditions joined by OR, and return its two literals."""
+    shape, literals = split_literals(query.soql)
+    match = ANY_OF_SHAPE.fullmatch(shape)
+    assert match, query.soql
+    assert len(literals) == 2
+    return match.groupdict(), literals
+
+
+@pytest.mark.parametrize("domain", ["blåbær.no", "Blåbær.NO", "xn--blbr-roah.no"])
+def test_international_domain_matches_unicode_and_ascii_forms(domain: str) -> None:
+    queries = build(email_domain=domain)
+
+    assert [query.sobject for query in queries] == ["Lead", "Contact"]
+    for query in queries:
+        parts, patterns = parsed_any_of(query)
+        assert (parts["field"], parts["operator"]) == ("Email", "LIKE")
+
+        def matches(text: str, patterns: list[str] = patterns) -> bool:
+            return any(like_matches(pattern, text) for pattern in patterns)
+
+        assert matches("kari@blåbær.no")
+        assert matches("Kari@BLÅBÆR.NO")
+        assert matches("kari@xn--blbr-roah.no")
+        assert not matches("kari@notblåbær.no")
+        assert not matches("kari@xn--notblbr-x2ad.no")
+        assert not matches("kari@blåbær.no.example")
+
+
+def test_unicode_and_punycode_domains_give_the_same_queries() -> None:
+    assert build(email_domain="Blåbær.NO") == build(email_domain="xn--blbr-roah.no")
+
+
+def test_international_email_matches_both_domain_forms() -> None:
+    queries = build(email="Øystein@Blåbær.no")
+
+    assert [query.sobject for query in queries] == ["Lead", "Contact"]
+    for query in queries:
+        parts, literals = parsed_any_of(query)
+        assert (parts["field"], parts["operator"]) == ("Email", "=")
+        assert {unescape(literal) for literal in literals} == {
+            "Øystein@blåbær.no",
+            "Øystein@xn--blbr-roah.no",
+        }
+
+
+@pytest.mark.parametrize("raw", [{"email": "øystein@bryggen.no"}, {"email_domain": "bryggen.no"}])
+def test_ascii_domain_gives_a_single_condition(raw: dict[str, str]) -> None:
+    for query in build(**raw):
+        assert " OR " not in query.soql
+        parsed(query)
+
+
 def test_company_is_a_contains_match_on_lead_company_and_account_name() -> None:
     queries = build(company="Bryggen")
 

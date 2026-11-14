@@ -70,14 +70,14 @@ def test_get_enquiry_rejects_malformed_ids(call_tool) -> None:
 
 def test_sender_history_has_ids_dates_and_short_subjects_only(call_tool) -> None:
     mail = FakeMail(
-        [email("a1", subject="S" * 300), email("b2", from_address="Ingvild@Bryggen.no")]
+        [email("a1", subject="S" * 300), email("b2", from_address="ingvild@BRYGGEN.no")]
     )
 
     result = call_tool(
-        server_with(mail), "get_sender_history", {"sender_email": " Ingvild@Bryggen.NO"}
+        server_with(mail), "get_sender_history", {"sender_email": " ingvild@Bryggen.NO"}
     )
 
-    assert mail.queries == [f"from:{SENDER}"]
+    assert mail.queries == [f'from:"{SENDER}"']
     history = result.structuredContent["result"]
     assert [item["gmail_id"] for item in history] == ["a1", "b2"]
     assert set(history[0]) == {"gmail_id", "thread_id", "subject", "received_at"}
@@ -87,6 +87,65 @@ def test_sender_history_has_ids_dates_and_short_subjects_only(call_tool) -> None
 
 def test_sender_history_drops_messages_from_other_addresses(call_tool) -> None:
     mail = FakeMail([email("a1"), email("b2", from_address="someone@else.no")])
+
+    result = call_tool(server_with(mail), "get_sender_history", {"sender_email": SENDER})
+
+    assert [item["gmail_id"] for item in result.structuredContent["result"]] == ["a1"]
+
+
+def test_sender_history_compares_local_part_exactly(call_tool) -> None:
+    mail = FakeMail([email("a1"), email("b2", from_address="Ingvild@bryggen.no")])
+
+    result = call_tool(
+        server_with(mail), "get_sender_history", {"sender_email": "Ingvild@bryggen.no"}
+    )
+
+    assert [item["gmail_id"] for item in result.structuredContent["result"]] == ["b2"]
+
+
+@pytest.mark.parametrize(
+    "sender, from_address",
+    [
+        ("øystein@blåbær.no", "øystein@blåbær.no"),
+        ("øystein@blåbær.no", "øystein@xn--blbr-roah.no"),
+        ("øystein@blåbær.no", "øystein@BLÅBÆR.no"),
+        ("åse@bryggen.no", "åse@bryggen.no"),
+        ("пользователь@пример.рф", "пользователь@пример.рф"),
+    ],
+)
+def test_sender_history_accepts_international_addresses(
+    sender: str, from_address: str, call_tool
+) -> None:
+    mail = FakeMail([email("a1", from_address=from_address), email("b2")])
+
+    result = call_tool(server_with(mail), "get_sender_history", {"sender_email": sender})
+
+    assert not result.isError
+    assert [item["gmail_id"] for item in result.structuredContent["result"]] == ["a1"]
+
+
+@pytest.mark.parametrize(
+    "sender",
+    ["a{b}@bryggen.no", "a|b@bryggen.no", "OR@bryggen.no", "-from@bryggen.no"],
+)
+def test_sender_with_gmail_operator_characters_is_quoted(sender: str, call_tool) -> None:
+    mail = FakeMail([email("a1"), email("b2", from_address=sender)])
+
+    result = call_tool(server_with(mail), "get_sender_history", {"sender_email": sender})
+
+    assert mail.queries == [f'from:"{sender}"']
+    assert [item["gmail_id"] for item in result.structuredContent["result"]] == ["b2"]
+
+
+def test_sender_history_drops_lookalike_and_invalid_from_addresses(call_tool) -> None:
+    mail = FakeMail(
+        [
+            email("a1"),
+            email("b2", from_address="ingvild@brуggen.no"),
+            email("c3", from_address="Ingvild <ingvild@bryggen.no>"),
+            email("d4", from_address=""),
+        ]
+    )
 
     result = call_tool(server_with(mail), "get_sender_history", {"sender_email": SENDER})
 
@@ -103,6 +162,11 @@ def test_sender_history_drops_messages_from_other_addresses(call_tool) -> None:
         "ingvild@bryggen.no -from:x",
         "not-an-address",
         "",
+        ".ingvild@bryggen.no",
+        "ingvild@-bryggen.no",
+        "ingvild@bryggen.local",
+        "ingvild@bryggen.no\r\nBcc: x@y.no",
+        'ingvild"@bryggen.no',
     ],
 )
 def test_sender_history_rejects_anything_but_a_plain_address(sender: str, call_tool) -> None:

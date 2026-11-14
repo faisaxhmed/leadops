@@ -1,10 +1,12 @@
 """Validated CRM search criteria and the SOQL queries built from them."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Self
 
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
+from leadops.email_address import parse_domain, parse_email
 from leadops.integrations.salesforce_adapter import escape_soql_string
 
 FREE_DOMAINS = {
@@ -51,17 +53,9 @@ class SearchCriteria(BaseModel):
         if value is None:
             return None
 
-        value = value.lower()
-
-        if len(value) > 254 or value.count("@") != 1:
-            raise ValueError("invalid email")
-
-        local, domain = value.split("@")
-
-        if not local or not domain or "." not in domain:
-            raise ValueError("invalid email")
-
-        return value
+        # InvalidEmailError is a ValueError, so Pydantic reports it as a validation
+        # error; parse_search_criteria then hides the message from the caller.
+        return parse_email(value).normalized
 
     @field_validator("email_domain")
     @classmethod
@@ -69,19 +63,14 @@ class SearchCriteria(BaseModel):
         if value is None:
             return None
 
-        value = value.lower()
+        # Unicode and punycode input give the same normalized domain; the free-domain
+        # check uses the ASCII form so that both spellings are caught.
+        domain = parse_domain(value)
 
-        if (
-            "@" in value
-            or "." not in value
-            or any(not (char.isascii() and (char.isalnum() or char in "-.")) for char in value)
-        ):
-            raise ValueError("invalid email domain")
-
-        if value in FREE_DOMAINS:
+        if domain.ascii_domain in FREE_DOMAINS:
             raise ValueError("free email domain not allowed")
 
-        return value
+        return domain.domain
 
     @field_validator("company", "name")
     @classmethod
@@ -140,15 +129,26 @@ def build_search_queries(criteria: SearchCriteria) -> list[SoqlQuery]:
 
     Criteria are queried in the order email, email_domain, company, name, giving one
     query per criterion per object. No Salesforce request is made.
+
+    An internationalized domain may be stored in either Unicode or ASCII (punycode)
+    form, so email and email_domain match both forms, joined with OR in the same
+    query. Values with an ASCII domain give a single condition.
     """
     queries: list[SoqlQuery] = []
     if criteria.email:
-        value = escape_soql_string(criteria.email)
-        queries += [_query(sobject, f"Email = '{value}'") for sobject in ("Lead", "Contact")]
+        address = parse_email(criteria.email)
+        condition = _any_of(
+            f"Email = '{escape_soql_string(form)}'"
+            for form in (address.normalized, address.identity)
+        )
+        queries += [_query(sobject, condition) for sobject in ("Lead", "Contact")]
     if criteria.email_domain:
+        domain = parse_domain(criteria.email_domain)
         # "@" anchors the match to the whole domain, so bryggen.no never matches notbryggen.no.
-        pattern = f"%@{_like_literal(criteria.email_domain)}"
-        queries += [_query(sobject, f"Email LIKE '{pattern}'") for sobject in ("Lead", "Contact")]
+        condition = _any_of(
+            f"Email LIKE '%@{_like_literal(form)}'" for form in (domain.domain, domain.ascii_domain)
+        )
+        queries += [_query(sobject, condition) for sobject in ("Lead", "Contact")]
     if criteria.company:
         pattern = f"%{_like_literal(criteria.company)}%"
         queries += [
@@ -174,6 +174,12 @@ def _like_literal(value: str) -> str:
     # escape_soql_string runs first because it doubles backslashes: run afterwards, it
     # would turn the wildcard escapes added here into literal backslashes.
     return escape_soql_string(value).replace("%", "\\%").replace("_", "\\_")
+
+
+def _any_of(conditions: Iterable[str]) -> str:
+    """One condition, or several distinct ones joined with OR in parentheses."""
+    unique = list(dict.fromkeys(conditions))
+    return unique[0] if len(unique) == 1 else f"({' OR '.join(unique)})"
 
 
 def _query(sobject: str, condition: str) -> SoqlQuery:

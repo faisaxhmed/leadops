@@ -15,11 +15,23 @@ def rejection(**raw: object) -> SearchValidationError:
     return info.value
 
 
-def test_email_is_trimmed_and_lowercased() -> None:
+def test_email_is_trimmed_and_its_domain_lowercased() -> None:
     criteria = parse_search_criteria(email="  Ingvild@Bryggen.no ")
 
     assert isinstance(criteria, SearchCriteria)
-    assert criteria.email == "ingvild@bryggen.no"
+    assert criteria.email == "Ingvild@bryggen.no"
+
+
+@pytest.mark.parametrize(
+    "email, normalized",
+    [
+        ("øystein@bryggen.no", "øystein@bryggen.no"),
+        ("kari@BLÅBÆR.no", "kari@blåbær.no"),
+        ("пользователь@пример.рф", "пользователь@пример.рф"),
+    ],
+)
+def test_international_email_is_accepted(email: str, normalized: str) -> None:
+    assert parse_search_criteria(email=email).email == normalized
 
 
 def test_unset_fields_stay_empty() -> None:
@@ -68,6 +80,11 @@ def test_missing_or_empty_criteria_are_rejected(raw: dict[str, object]) -> None:
         "@bryggen.no",
         "ingvild@localhost",
         "a" * 244 + "@bryggen.no",
+        "a" * 65 + "@bryggen.no",
+        "in..gvild@bryggen.no",
+        "ingvild@bryggen..no",
+        "ingvild@-bryggen.no",
+        "ingvild@bryggen.local",
     ],
 )
 def test_invalid_email_is_rejected(email: str) -> None:
@@ -75,7 +92,7 @@ def test_invalid_email_is_rejected(email: str) -> None:
 
 
 def test_email_of_254_characters_is_accepted() -> None:
-    email = "a" * 243 + "@bryggen.no"
+    email = "a" * 64 + "@" + ".".join(["b" * 61] * 3) + ".nor"
 
     assert len(email) == 254
     assert parse_search_criteria(email=email).email == email
@@ -87,8 +104,42 @@ def test_free_mail_domain_is_rejected(domain: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "domain, normalized",
+    [
+        ("blåbær.no", "blåbær.no"),
+        ("Blåbær.NO", "blåbær.no"),
+        ("xn--blbr-roah.no", "blåbær.no"),
+        ("blåbær.no", "blåbær.no"),
+        ("ærlig.no", "ærlig.no"),
+        ("пример.рф", "пример.рф"),
+        ("例子.广告", "例子.广告"),
+    ],
+)
+def test_international_email_domain_is_normalized(domain: str, normalized: str) -> None:
+    assert parse_search_criteria(email_domain=domain).email_domain == normalized
+
+
+@pytest.mark.parametrize(
     "domain",
-    ["@bryggen.no", "ingvild@bryggen.no", "localhost", "bryggen_no.no", "bryggen.no;x", "a b.no"],
+    [
+        "@bryggen.no",
+        "ingvild@bryggen.no",
+        "localhost",
+        "bryggen_no.no",
+        "bryggen.no;x",
+        "a b.no",
+        ".bryggen.no",
+        "bryggen..no",
+        "bryggen.no.",
+        "-bryggen.no",
+        "bryggen.123",
+        "1.2.3.4",
+        "[1.2.3.4]",
+        "bryggen.local",
+        "blåbær",
+        "bryggen​.no",
+        "a" * 64 + ".no",
+    ],
 )
 def test_invalid_email_domain_is_rejected(domain: str) -> None:
     assert rejection(email_domain=domain).field == "email_domain"
