@@ -5,8 +5,6 @@ from pydantic import ValidationError
 
 from leadops.crm.search import SearchCriteria, SearchValidationError, parse_search_criteria
 
-pytestmark = pytest.mark.xfail(raises=NotImplementedError, reason="not implemented yet")
-
 FREE_MAIL_DOMAINS = ["gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com"]
 
 

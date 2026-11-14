@@ -5,6 +5,8 @@ from typing import Self
 
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
+from leadops.integrations.salesforce_adapter import escape_soql_string
+
 FREE_DOMAINS = {
     "gmail.com",
     "outlook.com",
@@ -72,10 +74,7 @@ class SearchCriteria(BaseModel):
         if (
             "@" in value
             or "." not in value
-            or any(
-                not (char.isascii() and (char.isalnum() or char in "-."))
-                for char in value
-            )
+            or any(not (char.isascii() and (char.isalnum() or char in "-.")) for char in value)
         ):
             raise ValueError("invalid email domain")
 
@@ -97,15 +96,13 @@ class SearchCriteria(BaseModel):
 
     @model_validator(mode="after")
     def require_search_field(self) -> Self:
-        if not any(
-            (self.email, self.email_domain, self.company, self.name)
-        ):
+        if not any((self.email, self.email_domain, self.company, self.name)):
             raise ValueError("at least one search field required")
 
         return self
 
 
-
+# Prepare database searches
 @dataclass(frozen=True)
 class SoqlQuery:
     """One SOQL query against a single Salesforce object."""
@@ -123,8 +120,7 @@ def parse_search_criteria(**raw: object) -> SearchCriteria:
         field = str(location[0]) if location else "search"
 
     raise SearchValidationError(field, "invalid input") from None
-      
-        
+
 
 def build_search_queries(criteria: SearchCriteria) -> list[SoqlQuery]:
     """Build the SOQL queries for validated criteria.
@@ -141,5 +137,48 @@ def build_search_queries(criteria: SearchCriteria) -> list[SoqlQuery]:
       - Lead: Id, Company, Status, LastActivityDate
       - Contact: Id, AccountId, Account.Name, LastActivityDate
       - Account: Id, Name, Type, LastActivityDate
+
+    Criteria are queried in the order email, email_domain, company, name, giving one
+    query per criterion per object. No Salesforce request is made.
     """
-    raise NotImplementedError
+    queries: list[SoqlQuery] = []
+    if criteria.email:
+        value = escape_soql_string(criteria.email)
+        queries += [_query(sobject, f"Email = '{value}'") for sobject in ("Lead", "Contact")]
+    if criteria.email_domain:
+        # "@" anchors the match to the whole domain, so bryggen.no never matches notbryggen.no.
+        pattern = f"%@{_like_literal(criteria.email_domain)}"
+        queries += [_query(sobject, f"Email LIKE '{pattern}'") for sobject in ("Lead", "Contact")]
+    if criteria.company:
+        pattern = f"%{_like_literal(criteria.company)}%"
+        queries += [
+            _query("Lead", f"Company LIKE '{pattern}'"),
+            _query("Account", f"Name LIKE '{pattern}'"),
+        ]
+    if criteria.name:
+        pattern = f"%{_like_literal(criteria.name)}%"
+        queries += [_query(sobject, f"Name LIKE '{pattern}'") for sobject in ("Lead", "Contact")]
+    return queries
+
+
+_SEARCH_LIMIT = 10
+_SELECTED_FIELDS = {
+    "Lead": "Id, Company, Status, LastActivityDate",
+    "Contact": "Id, AccountId, Account.Name, LastActivityDate",
+    "Account": "Id, Name, Type, LastActivityDate",
+}
+
+
+def _like_literal(value: str) -> str:
+    """Escape a value for a SOQL LIKE pattern so that % and _ match literally."""
+    # escape_soql_string runs first because it doubles backslashes: run afterwards, it
+    # would turn the wildcard escapes added here into literal backslashes.
+    return escape_soql_string(value).replace("%", "\\%").replace("_", "\\_")
+
+
+def _query(sobject: str, condition: str) -> SoqlQuery:
+    return SoqlQuery(
+        sobject,
+        f"SELECT {_SELECTED_FIELDS[sobject]} FROM {sobject} WHERE {condition} "
+        f"LIMIT {_SEARCH_LIMIT}",
+    )
