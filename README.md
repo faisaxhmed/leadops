@@ -18,7 +18,7 @@ uv sync
 cp .env.example .env
 ```
 
-Fill in the Salesforce values in `.env`, then save the Desktop OAuth client JSON as `secrets/gmail_credentials.json`. Both locations are ignored by git. `SF_DOMAIN_URL` must be the org's My Domain URL, ending in `.my.salesforce.com`.
+Fill in the Salesforce values and `ANTHROPIC_API_KEY` in `.env`, then save the Desktop OAuth client JSON as `secrets/gmail_credentials.json`. Both locations are ignored by git. `SF_DOMAIN_URL` must be the org's My Domain URL, ending in `.my.salesforce.com`.
 
 ## Authenticate Gmail
 
@@ -80,8 +80,9 @@ The smoke scripts are run manually, from the repository root:
 LEADOPS_LIVE=1 uv run python scripts/smoke_gmail.py
 LEADOPS_LIVE=1 uv run python scripts/smoke_salesforce.py
 LEADOPS_LIVE=1 uv run python scripts/smoke_mcp.py
+LEADOPS_LIVE=1 uv run python scripts/smoke_extraction.py
 ```
 
 In PowerShell, set `$env:LEADOPS_LIVE = "1"` first and remove it afterwards with `Remove-Item Env:LEADOPS_LIVE`.
 
-The Gmail check needs at least one synthetic email matching `GMAIL_LEAD_QUERY`, by default one with the label `leadops-inbound`. `smoke_mcp.py` starts both MCP servers in read mode and expects these synthetic records in the org: Account "Fjordline Dental" (Type Customer) with Contact "Lars Berg", Lead "Ingvild Larsen" at "Bryggen Consulting", Lead "Test Percent" at "100% Clean", and Lead "Test Wildcard" at "100X Clean". The last one is a negative control: a search for "100% Clean" must not return it, which shows that Salesforce treats the escaped `%` literally. The scripts exit non-zero on failure, and the Salesforce script prints what to fix when a check fails because of org configuration.
+The Gmail check needs at least one synthetic email matching `GMAIL_LEAD_QUERY`, by default one with the label `leadops-inbound`. `smoke_mcp.py` starts both MCP servers in read mode and expects these synthetic records in the org: Account "Fjordline Dental" (Type Customer) with Contact "Lars Berg", Lead "Ingvild Larsen" at "Bryggen Consulting", Lead "Test Percent" at "100% Clean", and Lead "Test Wildcard" at "100X Clean". The last one is a negative control: a search for "100% Clean" must not return it, which shows that Salesforce treats the escaped `%` literally. `smoke_extraction.py` needs `ANTHROPIC_API_KEY` and makes a few small billed Claude API calls: it first checks the configured model through the Models API, then extracts details from built-in synthetic enquiries and prints outcomes without the extracted values. The scripts exit non-zero on failure, and the Salesforce script prints what to fix when a check fails because of org configuration.

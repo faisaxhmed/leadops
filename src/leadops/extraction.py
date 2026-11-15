@@ -142,7 +142,7 @@ class LeadDetails(BaseModel):
 
     @property
     def is_empty(self) -> bool:
-        """True when no email_address.pyfield holds a value."""
+        """True when no field holds a value."""
         return all(getattr(self, name) is None for name in type(self).model_fields)
 
 

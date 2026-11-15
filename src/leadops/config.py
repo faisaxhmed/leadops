@@ -2,12 +2,20 @@
 
 import re
 from pathlib import Path
+from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SF_HOST_SUFFIX = ".my.salesforce.com"
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+# A small, fast model is enough for extracting a few fields from one email; Anthropic
+# lists Claude Haiku 5.5 for high-volume extraction. Change it with
+# ANTHROPIC_EXTRACTION_MODEL; the model must support structured outputs.
+DEFAULT_EXTRACTION_MODEL = "claude-haiku-5-5"
 
 
 class Settings(BaseSettings):
@@ -51,3 +59,40 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"v?\d+\.\d+", value):
             raise ValueError("SF_API_VERSION must look like 62.0")
         return value.removeprefix("v")
+
+
+class ExtractionSettings(BaseSettings):
+    """Claude API settings for lead extraction, read from ANTHROPIC_* variables.
+
+    Kept apart from Settings, which requires the Salesforce variables that an
+    extraction call does not need. The API key is a SecretStr, so it is masked in
+    repr and validation errors and only read where the client is built.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="ANTHROPIC_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    api_key: SecretStr
+    extraction_model: str = Field(DEFAULT_EXTRACTION_MODEL, pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    extraction_effort: Effort = "low"
+    # Covers thinking as well as the JSON answer.
+    extraction_max_tokens: int = Field(4096, ge=1024, le=64000)
+    # Upper limit for the second attempt after a response was cut off at max_tokens; that
+    # attempt uses twice extraction_max_tokens, never more than this.
+    extraction_max_tokens_cap: int = Field(8192, ge=1024, le=64000)
+    extraction_timeout_seconds: float = Field(60.0, gt=0, le=600)
+    # Retries the SDK makes for connection errors, timeouts, 408, 409, 429 and 5xx.
+    # They are not extraction attempts.
+    extraction_transport_retries: int = Field(2, ge=0, le=5)
+
+    @model_validator(mode="after")
+    def check_token_cap(self) -> Self:
+        if self.extraction_max_tokens_cap < self.extraction_max_tokens:
+            raise ValueError("ANTHROPIC_EXTRACTION_MAX_TOKENS_CAP must be at least max_tokens")
+        return self
