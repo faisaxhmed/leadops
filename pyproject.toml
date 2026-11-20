@@ -43,4 +43,4 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-local-folder = ["live_opt_in", "live_gate", "network_guard"]
+known-local-folder = ["action_factories", "live_opt_in", "live_gate", "network_guard"]

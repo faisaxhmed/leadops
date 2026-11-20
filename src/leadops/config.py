@@ -131,3 +131,22 @@ class DraftingSettings(BaseSettings):
         if self.drafting_max_tokens_cap < self.drafting_max_tokens:
             raise ValueError("ANTHROPIC_DRAFTING_MAX_TOKENS_CAP must be at least max_tokens")
         return self
+
+
+class ApprovalSettings(BaseSettings):
+    """Approval settings, read from LEADOPS_* variables.
+
+    An authorization is valid for approval_ttl_hours after it is granted. The value can
+    be shortened but never set above 24 hours.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="LEADOPS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    approval_ttl_hours: int = Field(24, ge=1, le=24)

@@ -1,0 +1,840 @@
+"""SQLite state for proposed actions, their authorizations and execution attempts.
+
+One database holds four tables:
+- actions: one row per action version, with the canonical envelope text, its hash,
+  the idempotency key and the current status.
+- authorizations: append-only grant, deny and revoke decisions, each bound to the
+  payload hash of one action version.
+- executions: one row per claimed attempt. The claim token is stored only as its
+  SHA-256 hash. consumed_at, voided_at and the outcome are each written once.
+- action_events: append-only audit of every status change, written by triggers so a
+  transition cannot happen without its event.
+
+Every status change is a compare-and-set: the UPDATE names the status it expects, and
+a change of zero rows means another process got there first. A trigger also rejects
+any status change that is not in the allowed transition table, whoever issues it.
+
+Two kinds of connection exist besides the normal one:
+- open_readonly: for verification inside the CRM server (mode=ro).
+- open_consumer: for the CRM server's only writes. An SQLite authorizer allows reads
+  of the action tables and updates of the consumption and result columns of
+  executions; everything else is refused when the statement is prepared.
+
+Timestamps are UTC text in one fixed format, so text comparison orders them in time.
+No customer data is stored outside actions.canonical_payload; events and executions
+hold IDs, statuses, codes and timestamps only.
+"""
+
+import hashlib
+import os
+import secrets
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+from leadops.actions.envelope import (
+    LeadAction,
+    TaskAction,
+    canonical_json,
+    parse_canonical,
+    payload_hash,
+)
+
+# G15: an action is attempted at most this many times, including voided claims.
+MAX_ATTEMPTS = 3
+# G28: the authorizer types an execution may rely on. Changing this is a decision (D27).
+ENABLED_AUTHORIZER_TYPES: tuple[str, ...] = ("human",)
+
+Status = Literal[
+    "proposed",
+    "approved",
+    "rejected",
+    "superseded",
+    "expired",
+    "executing",
+    "succeeded",
+    "failed",
+    "outcome_unknown",
+    "retry_allowed",
+    "needs_review",
+]
+Outcome = Literal["succeeded", "failed", "unknown", "not_sent"]
+Interface = Literal["cli", "dashboard"]
+
+TRANSITIONS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("proposed", "approved"),
+        ("proposed", "rejected"),
+        ("proposed", "superseded"),
+        ("approved", "executing"),
+        ("approved", "rejected"),
+        ("approved", "superseded"),
+        ("approved", "expired"),
+        ("expired", "approved"),
+        ("expired", "rejected"),
+        # A claim whose execution was voided before the server consumed it.
+        ("executing", "approved"),
+        ("executing", "retry_allowed"),
+        ("executing", "succeeded"),
+        ("executing", "failed"),
+        ("executing", "outcome_unknown"),
+        ("executing", "needs_review"),
+        # Reconciliation by idempotency key (G15).
+        ("outcome_unknown", "succeeded"),
+        ("outcome_unknown", "retry_allowed"),
+        ("outcome_unknown", "needs_review"),
+        ("failed", "succeeded"),
+        ("failed", "retry_allowed"),
+        ("failed", "needs_review"),
+        ("retry_allowed", "executing"),
+        ("retry_allowed", "rejected"),
+    }
+)
+# Versions in these states no longer count as the live version of an action, and
+# their idempotency key may be used by another live version.
+_DEAD_STATUSES = ("superseded", "rejected", "expired")
+_DEAD_SQL = ", ".join(f"'{status}'" for status in _DEAD_STATUSES)
+_RESULT_STATUSES = frozenset(
+    {"succeeded", "failed", "outcome_unknown", "retry_allowed", "needs_review"}
+)
+
+_SCHEMA_V1 = f"""
+CREATE TABLE actions (
+    row_id INTEGER PRIMARY KEY,
+    action_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version >= 1),
+    enquiry_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('crm.create_lead', 'crm.create_followup_task')),
+    idempotency_key TEXT NOT NULL,
+    canonical_payload TEXT NOT NULL,
+    payload_hash TEXT NOT NULL CHECK (length(payload_hash) = 64),
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND {MAX_ATTEMPTS}),
+    depends_on INTEGER REFERENCES actions (row_id),
+    external_id TEXT,
+    error_code TEXT,
+    last_actor TEXT NOT NULL CHECK (length(last_actor) BETWEEN 1 AND 120),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (action_id, version)
+);
+CREATE UNIQUE INDEX actions_one_live_version ON actions (action_id)
+    WHERE status NOT IN ({_DEAD_SQL});
+CREATE UNIQUE INDEX actions_one_live_key ON actions (idempotency_key)
+    WHERE status NOT IN ({_DEAD_SQL});
+
+CREATE TABLE status_transitions (
+    from_status TEXT NOT NULL,
+    to_status TEXT NOT NULL,
+    PRIMARY KEY (from_status, to_status)
+) WITHOUT ROWID;
+
+CREATE TRIGGER actions_insert_status BEFORE INSERT ON actions
+WHEN NEW.status != 'proposed' OR NEW.attempts != 0
+BEGIN SELECT RAISE(ABORT, 'actions start as proposed with no attempts'); END;
+
+CREATE TRIGGER actions_immutable BEFORE UPDATE OF
+    action_id, version, enquiry_id, kind, idempotency_key, canonical_payload,
+    payload_hash, depends_on, created_at ON actions
+BEGIN SELECT RAISE(ABORT, 'action content is immutable'); END;
+
+CREATE TRIGGER actions_transition BEFORE UPDATE OF status ON actions
+WHEN NOT EXISTS (
+    SELECT 1 FROM status_transitions WHERE from_status = OLD.status AND to_status = NEW.status
+)
+BEGIN SELECT RAISE(ABORT, 'status transition not allowed'); END;
+
+CREATE TRIGGER actions_no_delete BEFORE DELETE ON actions
+BEGIN SELECT RAISE(ABORT, 'actions are never deleted'); END;
+
+CREATE TABLE authorizations (
+    authorization_id INTEGER PRIMARY KEY,
+    action_row INTEGER NOT NULL REFERENCES actions (row_id),
+    payload_hash TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('grant', 'deny', 'revoke')),
+    authorizer_type TEXT NOT NULL CHECK (authorizer_type = 'human'),
+    authorizer_id TEXT NOT NULL CHECK (length(authorizer_id) BETWEEN 1 AND 100),
+    interface TEXT NOT NULL CHECK (interface IN ('cli', 'dashboard')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    CHECK ((decision = 'grant') = (expires_at IS NOT NULL)),
+    CHECK (expires_at IS NULL OR expires_at > created_at)
+);
+
+CREATE TRIGGER authorizations_hash BEFORE INSERT ON authorizations
+WHEN NEW.payload_hash IS NOT (SELECT payload_hash FROM actions WHERE row_id = NEW.action_row)
+BEGIN SELECT RAISE(ABORT, 'authorization hash does not match the action'); END;
+
+CREATE TRIGGER authorizations_no_update BEFORE UPDATE ON authorizations
+BEGIN SELECT RAISE(ABORT, 'authorizations are append-only'); END;
+
+CREATE TRIGGER authorizations_no_delete BEFORE DELETE ON authorizations
+BEGIN SELECT RAISE(ABORT, 'authorizations are append-only'); END;
+
+CREATE TABLE executions (
+    execution_id TEXT PRIMARY KEY,
+    action_row INTEGER NOT NULL REFERENCES actions (row_id),
+    authorization_id INTEGER NOT NULL REFERENCES authorizations (authorization_id),
+    attempt INTEGER NOT NULL CHECK (attempt BETWEEN 1 AND {MAX_ATTEMPTS}),
+    claim_token_sha256 TEXT NOT NULL CHECK (length(claim_token_sha256) = 64),
+    claimed_at TEXT NOT NULL,
+    consumed_at TEXT,
+    voided_at TEXT,
+    outcome TEXT CHECK (outcome IN ('succeeded', 'failed', 'unknown', 'not_sent')),
+    sf_record_id TEXT,
+    sf_error_code TEXT,
+    recorded_at TEXT,
+    UNIQUE (action_row, attempt),
+    CHECK (consumed_at IS NULL OR voided_at IS NULL),
+    CHECK (outcome IS NULL OR consumed_at IS NOT NULL),
+    CHECK ((outcome IS NULL) = (recorded_at IS NULL))
+) WITHOUT ROWID;
+
+CREATE TRIGGER executions_insert BEFORE INSERT ON executions
+WHEN NEW.consumed_at IS NOT NULL OR NEW.voided_at IS NOT NULL OR NEW.outcome IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'executions start unconsumed'); END;
+
+CREATE TRIGGER executions_immutable BEFORE UPDATE OF
+    execution_id, action_row, authorization_id, attempt, claim_token_sha256, claimed_at
+    ON executions
+BEGIN SELECT RAISE(ABORT, 'execution identity is immutable'); END;
+
+CREATE TRIGGER executions_consume_once BEFORE UPDATE OF consumed_at ON executions
+WHEN OLD.consumed_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'execution already consumed'); END;
+
+CREATE TRIGGER executions_void_once BEFORE UPDATE OF voided_at ON executions
+WHEN OLD.voided_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'execution already voided'); END;
+
+CREATE TRIGGER executions_outcome_once BEFORE UPDATE OF
+    outcome, sf_record_id, sf_error_code, recorded_at ON executions
+WHEN OLD.outcome IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'execution outcome already recorded'); END;
+
+CREATE TRIGGER executions_no_delete BEFORE DELETE ON executions
+BEGIN SELECT RAISE(ABORT, 'executions are never deleted'); END;
+
+CREATE TABLE action_events (
+    event_id INTEGER PRIMARY KEY,
+    action_row INTEGER NOT NULL REFERENCES actions (row_id),
+    from_status TEXT,
+    to_status TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    error_code TEXT,
+    at TEXT NOT NULL
+);
+
+CREATE TRIGGER action_events_on_insert AFTER INSERT ON actions
+BEGIN
+    INSERT INTO action_events (action_row, from_status, to_status, actor, attempt, at)
+    VALUES (NEW.row_id, NULL, NEW.status, NEW.last_actor, NEW.attempts, NEW.created_at);
+END;
+
+CREATE TRIGGER action_events_on_status AFTER UPDATE OF status ON actions
+BEGIN
+    INSERT INTO action_events
+        (action_row, from_status, to_status, actor, attempt, error_code, at)
+    VALUES (NEW.row_id, OLD.status, NEW.status, NEW.last_actor, NEW.attempts,
+            NEW.error_code, NEW.updated_at);
+END;
+
+CREATE TRIGGER action_events_no_update BEFORE UPDATE ON action_events
+BEGIN SELECT RAISE(ABORT, 'action events are append-only'); END;
+
+CREATE TRIGGER action_events_no_delete BEFORE DELETE ON action_events
+BEGIN SELECT RAISE(ABORT, 'action events are append-only'); END;
+"""
+
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1,)
+
+
+class StateConflict(Exception):
+    """A compare-and-set found the row in another state; nothing was changed."""
+
+
+@dataclass(frozen=True)
+class ActionRow:
+    row_id: int
+    action_id: str
+    version: int
+    enquiry_id: str
+    kind: str
+    idempotency_key: str
+    canonical_payload: str
+    payload_hash: str
+    status: Status
+    attempts: int
+    depends_on: int | None
+    external_id: str | None
+    error_code: str | None
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A claimed attempt. The token exists only here and in the call to the server."""
+
+    execution_id: str
+    token: str
+    action_row: int
+    attempt: int
+    authorization_id: int
+
+
+def timestamp(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ValueError("Timestamps must be timezone-aware")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _configure(conn: sqlite3.Connection) -> sqlite3.Connection:
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open (creating if needed) and migrate the database. Autocommit mode: every
+    multi-statement change runs inside an explicit BEGIN IMMEDIATE transaction."""
+    if not path.exists():
+        # Created with owner-only permissions where the platform supports them.
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+    conn = _configure(sqlite3.connect(path, isolation_level=None))
+    conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current > len(MIGRATIONS):
+            raise RuntimeError(f"Database schema {current} is newer than this code")
+        for number in range(current, len(MIGRATIONS)):
+            for statement in _statements(MIGRATIONS[number]):
+                conn.execute(statement)
+            if number == 0:
+                conn.executemany(
+                    "INSERT INTO status_transitions VALUES (?, ?)", sorted(TRANSITIONS)
+                )
+            conn.execute(f"PRAGMA user_version = {number + 1}")
+
+
+def _statements(script: str) -> list[str]:
+    statements, buffer = [], ""
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            statements.append(buffer.strip())
+            buffer = ""
+    if buffer.strip():
+        raise ValueError("Incomplete SQL statement in migration")
+    return statements
+
+
+def open_readonly(path: Path) -> sqlite3.Connection:
+    """A connection that cannot write, for verification (G13)."""
+    return _configure(
+        sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+    )
+
+
+_CONSUMER_READ_TABLES = frozenset({"actions", "authorizations", "executions"})
+_CONSUMER_UPDATE_COLUMNS = frozenset(
+    {"consumed_at", "outcome", "sf_record_id", "sf_error_code", "recorded_at"}
+)
+
+
+def _consumer_authorizer(
+    action: int, arg1: str | None, arg2: str | None, database: str | None, source: str | None
+) -> int:
+    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION):
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_READ and arg1 in _CONSUMER_READ_TABLES:
+        return sqlite3.SQLITE_OK
+    if (
+        action == sqlite3.SQLITE_UPDATE
+        and arg1 == "executions"
+        and (arg2 in _CONSUMER_UPDATE_COLUMNS)
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def open_consumer(path: Path) -> sqlite3.Connection:
+    """The CRM server's only writable connection (D28).
+
+    The database must already exist. Only reads of the action tables and updates of
+    the consumption and result columns of executions are allowed.
+    """
+    conn = _configure(
+        sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True, isolation_level=None)
+    )
+    conn.set_authorizer(_consumer_authorizer)
+    return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """BEGIN IMMEDIATE takes the write lock up front, so two writers serialize."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+_ACTION_COLUMNS = (
+    "row_id, action_id, version, enquiry_id, kind, idempotency_key, canonical_payload, "
+    "payload_hash, status, attempts, depends_on, external_id, error_code"
+)
+
+
+def get_action(conn: sqlite3.Connection, row_id: int) -> ActionRow:
+    row = conn.execute(
+        f"SELECT {_ACTION_COLUMNS} FROM actions WHERE row_id = ?", (row_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"No action row {row_id}")
+    return ActionRow(*row)
+
+
+def _enabled_types_sql() -> str:
+    return ", ".join(f"'{kind}'" for kind in ENABLED_AUTHORIZER_TYPES)
+
+
+def _valid_grant(action: str, grant: str) -> str:
+    """SQL condition: grant row `grant` is a valid authorization of action `action`.
+
+    Valid means: a grant of an enabled authorizer type, for the action's current
+    payload hash, not yet expired at :now, with no deny or revoke recorded after it.
+    """
+    return f"""(
+        {grant}.action_row = {action}.row_id
+        AND {grant}.decision = 'grant'
+        AND {grant}.authorizer_type IN ({_enabled_types_sql()})
+        AND {grant}.payload_hash = {action}.payload_hash
+        AND {grant}.expires_at > :now
+        AND NOT EXISTS (
+            SELECT 1 FROM authorizations later
+            WHERE later.action_row = {action}.row_id
+              AND later.decision IN ('deny', 'revoke')
+              AND later.authorization_id > {grant}.authorization_id
+        )
+    )"""
+
+
+def insert_proposal(
+    conn: sqlite3.Connection,
+    envelope: LeadAction | TaskAction,
+    *,
+    actor: str,
+    now: datetime,
+    depends_on: int | None = None,
+) -> int:
+    """Store a new action (version 1) as proposed and return its row ID."""
+    with transaction(conn):
+        return _insert(conn, envelope, actor=actor, now=now, depends_on=depends_on)
+
+
+def supersede(
+    conn: sqlite3.Connection,
+    old_row: int,
+    envelope: LeadAction | TaskAction,
+    *,
+    actor: str,
+    now: datetime,
+) -> int:
+    """Replace a proposed or approved version with the next version of the same action.
+
+    The new version needs a fresh authorization (G12). A version that has been
+    claimed can never be superseded.
+    """
+    with transaction(conn):
+        old = get_action(conn, old_row)
+        if str(envelope.action_id) != old.action_id or envelope.version != old.version + 1:
+            raise ValueError("The new envelope must be the next version of the same action")
+        if envelope.kind != old.kind:
+            raise ValueError("A new version cannot change the action kind")
+        _set_status(conn, old_row, ("proposed", "approved"), "superseded", actor=actor, now=now)
+        return _insert(conn, envelope, actor=actor, now=now, depends_on=old.depends_on)
+
+
+def _insert(
+    conn: sqlite3.Connection,
+    envelope: LeadAction | TaskAction,
+    *,
+    actor: str,
+    now: datetime,
+    depends_on: int | None,
+) -> int:
+    text = canonical_json(envelope)
+    # Stored text must parse back to the same envelope (it always does for a model
+    # instance; this guards the invariant the CRM server relies on).
+    parse_canonical(text)
+    if depends_on is not None:
+        dependency = get_action(conn, depends_on)
+        if not (
+            envelope.kind == "crm.create_followup_task"
+            and dependency.kind == "crm.create_lead"
+            and dependency.enquiry_id == envelope.enquiry_id
+        ):
+            raise ValueError("Only a task may depend on the Lead action of the same enquiry")
+    at = timestamp(now)
+    cursor = conn.execute(
+        """INSERT INTO actions (action_id, version, enquiry_id, kind, idempotency_key,
+               canonical_payload, payload_hash, status, depends_on, last_actor,
+               created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)""",
+        (
+            str(envelope.action_id),
+            envelope.version,
+            envelope.enquiry_id,
+            envelope.kind,
+            envelope.target.key,
+            text,
+            payload_hash(envelope),
+            depends_on,
+            actor,
+            at,
+            at,
+        ),
+    )
+    return cursor.lastrowid
+
+
+def _set_status(
+    conn: sqlite3.Connection,
+    row_id: int,
+    expected: tuple[str, ...],
+    new: str,
+    *,
+    actor: str,
+    now: datetime,
+    error_code: str | None = None,
+    external_id: str | None = None,
+) -> None:
+    placeholders = ", ".join("?" for _ in expected)
+    cursor = conn.execute(
+        f"""UPDATE actions SET status = ?, last_actor = ?, updated_at = ?,
+               error_code = ?, external_id = coalesce(?, external_id)
+            WHERE row_id = ? AND status IN ({placeholders})""",
+        (new, actor, timestamp(now), error_code, external_id, row_id, *expected),
+    )
+    if cursor.rowcount != 1:
+        raise StateConflict(f"Action row {row_id} is not in {', '.join(expected)}")
+
+
+def transition(
+    conn: sqlite3.Connection,
+    row_id: int,
+    expected: tuple[str, ...],
+    new: Status,
+    *,
+    actor: str,
+    now: datetime,
+    error_code: str | None = None,
+    external_id: str | None = None,
+) -> None:
+    """Compare-and-set one action from one of the expected statuses to a new one.
+
+    For execution results and reconciliation only. Approval, rejection, expiry,
+    superseding, claiming and voiding have their own functions, so a status that
+    implies an authorization can never be set without one.
+    """
+    if new not in _RESULT_STATUSES:
+        raise ValueError(f"Status {new} is set by its own function, not by transition()")
+    with transaction(conn):
+        _set_status(
+            conn,
+            row_id,
+            expected,
+            new,
+            actor=actor,
+            now=now,
+            error_code=error_code,
+            external_id=external_id,
+        )
+
+
+def _decide(
+    conn: sqlite3.Connection,
+    row_id: int,
+    shown_hash: str,
+    decision: str,
+    *,
+    authorizer_id: str,
+    interface: Interface,
+    now: datetime,
+    expires_at: datetime | None,
+) -> int:
+    cursor = conn.execute(
+        """INSERT INTO authorizations (action_row, payload_hash, decision, authorizer_type,
+               authorizer_id, interface, created_at, expires_at)
+           VALUES (?, ?, ?, 'human', ?, ?, ?, ?)""",
+        (
+            row_id,
+            shown_hash,
+            decision,
+            authorizer_id,
+            interface,
+            timestamp(now),
+            None if expires_at is None else timestamp(expires_at),
+        ),
+    )
+    return cursor.lastrowid
+
+
+def grant(
+    conn: sqlite3.Connection,
+    row_id: int,
+    shown_hash: str,
+    *,
+    authorizer_id: str,
+    interface: Interface,
+    now: datetime,
+    ttl: timedelta,
+) -> int:
+    """Record a human grant for the hash the person was shown.
+
+    The database refuses the grant if the hash is not the action's current hash. A
+    proposed or expired action becomes approved; an action allowed to retry stays in
+    retry_allowed and can be claimed again while the new grant is valid (G27). A
+    retry_allowed action that still holds a valid grant is not granted again.
+    """
+    if ttl <= timedelta(0):
+        raise ValueError("ttl must be positive")
+    actor = f"human:{authorizer_id}"
+    with transaction(conn):
+        status = get_action(conn, row_id).status
+        if status not in ("proposed", "expired", "retry_allowed"):
+            raise StateConflict(f"Action row {row_id} cannot be granted in status {status}")
+        if (
+            status == "retry_allowed"
+            and conn.execute(
+                f"""SELECT 1 FROM actions a JOIN authorizations g ON {_valid_grant("a", "g")}
+                WHERE a.row_id = :row_id""",
+                {"row_id": row_id, "now": timestamp(now)},
+            ).fetchone()
+        ):
+            raise StateConflict(f"Action row {row_id} already holds a valid grant")
+        authorization_id = _decide(
+            conn,
+            row_id,
+            shown_hash,
+            "grant",
+            authorizer_id=authorizer_id,
+            interface=interface,
+            now=now,
+            expires_at=now + ttl,
+        )
+        if status != "retry_allowed":
+            _set_status(conn, row_id, (status,), "approved", actor=actor, now=now)
+        return authorization_id
+
+
+def deny(
+    conn: sqlite3.Connection,
+    row_id: int,
+    shown_hash: str,
+    *,
+    authorizer_id: str,
+    interface: Interface,
+    now: datetime,
+) -> int:
+    """Reject a proposed action."""
+    with transaction(conn):
+        authorization_id = _decide(
+            conn,
+            row_id,
+            shown_hash,
+            "deny",
+            authorizer_id=authorizer_id,
+            interface=interface,
+            now=now,
+            expires_at=None,
+        )
+        _set_status(
+            conn, row_id, ("proposed",), "rejected", actor=f"human:{authorizer_id}", now=now
+        )
+        return authorization_id
+
+
+def revoke(
+    conn: sqlite3.Connection,
+    row_id: int,
+    shown_hash: str,
+    *,
+    authorizer_id: str,
+    interface: Interface,
+    now: datetime,
+) -> int:
+    """Withdraw authorization from an action that has not started executing."""
+    with transaction(conn):
+        authorization_id = _decide(
+            conn,
+            row_id,
+            shown_hash,
+            "revoke",
+            authorizer_id=authorizer_id,
+            interface=interface,
+            now=now,
+            expires_at=None,
+        )
+        _set_status(
+            conn,
+            row_id,
+            ("approved", "expired", "retry_allowed"),
+            "rejected",
+            actor=f"human:{authorizer_id}",
+            now=now,
+        )
+        return authorization_id
+
+
+def expire_approvals(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
+    """Move approved actions without a valid grant to expired; return their row IDs."""
+    with transaction(conn):
+        rows = [
+            row_id
+            for (row_id,) in conn.execute(
+                f"""SELECT a.row_id FROM actions a
+                    WHERE a.status = 'approved' AND NOT EXISTS (
+                        SELECT 1 FROM authorizations g WHERE {_valid_grant("a", "g")}
+                    )""",
+                {"now": timestamp(now)},
+            )
+        ]
+        for row_id in rows:
+            _set_status(conn, row_id, ("approved",), "expired", actor="system", now=now)
+        return rows
+
+
+def claim(conn: sqlite3.Connection, row_id: int, *, now: datetime) -> Claim:
+    """Atomically start one attempt of an approved action (G14).
+
+    Succeeds only if the action is approved or allowed to retry, has attempts left,
+    holds a valid grant and, for a task that depends on a Lead, that Lead action has
+    succeeded. Raises StateConflict otherwise, with nothing changed.
+    """
+    token = secrets.token_urlsafe(32)
+    execution_id = secrets.token_hex(16)
+    at = timestamp(now)
+    with transaction(conn):
+        cursor = conn.execute(
+            f"""UPDATE actions SET status = 'executing', attempts = attempts + 1,
+                   last_actor = 'executor', updated_at = :now, error_code = NULL
+                WHERE row_id = :row_id
+                  AND status IN ('approved', 'retry_allowed')
+                  AND attempts < {MAX_ATTEMPTS}
+                  AND (depends_on IS NULL OR EXISTS (
+                      SELECT 1 FROM actions dependency
+                      WHERE dependency.row_id = actions.depends_on
+                        AND dependency.status = 'succeeded'))
+                  AND EXISTS (
+                      SELECT 1 FROM authorizations g WHERE {_valid_grant("actions", "g")})""",
+            {"now": at, "row_id": row_id},
+        )
+        if cursor.rowcount != 1:
+            raise StateConflict(f"Action row {row_id} cannot be claimed")
+        attempt, authorization_id = conn.execute(
+            f"""SELECT a.attempts, max(g.authorization_id) FROM actions a
+                JOIN authorizations g ON {_valid_grant("a", "g")}
+                WHERE a.row_id = :row_id""",
+            {"now": at, "row_id": row_id},
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO executions (execution_id, action_row, authorization_id, attempt,
+                   claim_token_sha256, claimed_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (execution_id, row_id, authorization_id, attempt, token_hash(token), at),
+        )
+    return Claim(execution_id, token, row_id, attempt, authorization_id)
+
+
+def consume(conn: sqlite3.Connection, execution_id: str, token: str, *, now: datetime) -> bool:
+    """Consume one claimed execution exactly once (D28, G29).
+
+    One UPDATE re-checks every condition that can change: the execution is neither
+    consumed nor voided, the token matches, the action is executing this attempt, and
+    the grant it was claimed under is still valid. True only for the single call that
+    changed the row; every other call, concurrent or later, gets False.
+    Runs on the CRM server's restricted connection (open_consumer).
+    """
+    cursor = conn.execute(
+        f"""UPDATE executions SET consumed_at = :now
+            WHERE execution_id = :execution_id
+              AND claim_token_sha256 = :token_hash
+              AND consumed_at IS NULL AND voided_at IS NULL
+              AND EXISTS (
+                  SELECT 1 FROM actions a JOIN authorizations g
+                    ON g.authorization_id = executions.authorization_id
+                  WHERE a.row_id = executions.action_row
+                    AND a.status = 'executing'
+                    AND a.attempts = executions.attempt
+                    AND {_valid_grant("a", "g")})""",
+        {"now": timestamp(now), "execution_id": execution_id, "token_hash": token_hash(token)},
+    )
+    return cursor.rowcount == 1
+
+
+def record_outcome(
+    conn: sqlite3.Connection,
+    execution_id: str,
+    outcome: Outcome,
+    *,
+    now: datetime,
+    sf_record_id: str | None = None,
+    sf_error_code: str | None = None,
+) -> bool:
+    """Record the result of a consumed execution, once. Runs on the server's connection."""
+    cursor = conn.execute(
+        """UPDATE executions SET outcome = ?, sf_record_id = ?, sf_error_code = ?,
+               recorded_at = ?
+           WHERE execution_id = ? AND consumed_at IS NOT NULL AND outcome IS NULL""",
+        (outcome, sf_record_id, sf_error_code, timestamp(now), execution_id),
+    )
+    return cursor.rowcount == 1
+
+
+def void(conn: sqlite3.Connection, execution_id: str, *, now: datetime) -> bool:
+    """Close the gate on a claimed execution the server never consumed.
+
+    Races with consume() on the same row: exactly one of them wins. When the void
+    wins, no write can happen for this attempt, and the action returns to the status
+    it was claimed from. When it loses, the action stays executing for the caller to
+    resolve from the recorded outcome or by reconciliation.
+    """
+    with transaction(conn):
+        cursor = conn.execute(
+            """UPDATE executions SET voided_at = ?
+               WHERE execution_id = ? AND consumed_at IS NULL AND voided_at IS NULL""",
+            (timestamp(now), execution_id),
+        )
+        if cursor.rowcount != 1:
+            return False
+        row_id, attempt = conn.execute(
+            "SELECT action_row, attempt FROM executions WHERE execution_id = ?",
+            (execution_id,),
+        ).fetchone()
+        _set_status(
+            conn,
+            row_id,
+            ("executing",),
+            "approved" if attempt == 1 else "retry_allowed",
+            actor="executor",
+            now=now,
+            error_code="claim_voided",
+        )
+        return True
