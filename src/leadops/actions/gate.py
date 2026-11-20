@@ -388,34 +388,45 @@ class Gate:
         if action.status not in _RECONCILABLE:
             raise _Refused("not_reconcilable")
         try:
-            crm = self.crm()
-            records = crm.find_by_key(SOBJECTS[action.kind], envelope.target.key)
-            if not records:
-                return ReconcileResult(status="absent")
-            if len(records) > 1:
-                return ReconcileResult(status="multiple")
-            record = records[0]
-            expected = self._expected_fields(crm, envelope)
-        except _NotSent as not_sent:
-            return ReconcileResult(status="differs", code=not_sent.code, record_id=record["Id"])
+            return compare_with_salesforce(self.crm(), envelope)
         except Exception as exc:
             logger.warning("CRM reconcile raised %s", type(exc).__name__)
             raise _Refused("crm_unavailable") from None
-        same = all(record.get(name) == value for name, value in expected.items())
-        if isinstance(envelope, LeadAction) and envelope.payload.first_name is None:
-            same = same and record.get("FirstName") is None
-        return ReconcileResult(status="match" if same else "differs", record_id=record["Id"])
 
-    def _expected_fields(self, crm: CrmWriter, envelope: LeadAction | TaskAction) -> dict[str, str]:
-        if isinstance(envelope, LeadAction):
-            return lead_fields(envelope)
-        who = envelope.payload.who
-        if isinstance(who, LeadRef):
-            leads = crm.find_by_key("Lead", who.lead_key)
-            if len(leads) != 1:
-                raise _NotSent("target_missing" if not leads else "target_ambiguous")
-            return task_fields(envelope, leads[0]["Id"])
-        return task_fields(envelope, who.record_id)
+
+def compare_with_salesforce(crm: CrmWriter, envelope: LeadAction | TaskAction) -> ReconcileResult:
+    """What Salesforce holds under an envelope's key, compared with the approved fields.
+
+    Read-only: absent, multiple, match (one record whose fields all equal the approved
+    ones) or differs. Lookup failures raise; they are never reported as absent.
+    """
+    records = crm.find_by_key(SOBJECTS[envelope.kind], envelope.target.key)
+    if not records:
+        return ReconcileResult(status="absent")
+    if len(records) > 1:
+        return ReconcileResult(status="multiple")
+    record = records[0]
+    try:
+        expected = expected_fields(crm, envelope)
+    except _NotSent as not_sent:
+        return ReconcileResult(status="differs", code=not_sent.code, record_id=record["Id"])
+    same = all(record.get(name) == value for name, value in expected.items())
+    if isinstance(envelope, LeadAction) and envelope.payload.first_name is None:
+        same = same and record.get("FirstName") is None
+    return ReconcileResult(status="match" if same else "differs", record_id=record["Id"])
+
+
+def expected_fields(crm: CrmWriter, envelope: LeadAction | TaskAction) -> dict[str, str]:
+    """The Salesforce fields an approved envelope writes, with a new Lead's ID resolved."""
+    if isinstance(envelope, LeadAction):
+        return lead_fields(envelope)
+    who = envelope.payload.who
+    if isinstance(who, LeadRef):
+        leads = crm.find_by_key("Lead", who.lead_key)
+        if len(leads) != 1:
+            raise _NotSent("target_missing" if not leads else "target_ambiguous")
+        return task_fields(envelope, leads[0]["Id"])
+    return task_fields(envelope, who.record_id)
 
 
 def _existing_person(crm: CrmWriter, who: RecordRef) -> str:
