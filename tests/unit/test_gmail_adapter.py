@@ -76,6 +76,41 @@ def test_header_names_are_case_insensitive(gmail_message: LoadMessage) -> None:
     assert parse_message(message).subject == "Upper"
 
 
+def test_message_without_automation_headers_has_none(gmail_message: LoadMessage) -> None:
+    assert parse_message(gmail_message("plain_text")).automation_headers == {}
+
+
+def test_automation_headers_are_kept_and_list_values_are_not(gmail_message: LoadMessage) -> None:
+    message = gmail_message("plain_text")
+    message["payload"]["headers"] += [
+        {"name": "Auto-Submitted", "value": " Auto-Replied "},
+        {"name": "PRECEDENCE", "value": "Bulk"},
+        {"name": "List-Id", "value": "News <news.example.com>"},
+        {"name": "list-unsubscribe", "value": "<https://example.com/u?token=SECRET123>"},
+        {"name": "Reply-To", "value": "other@example.com"},
+        {"name": "X-Mailer", "value": "Bulk Mailer 9"},
+    ]
+
+    email = parse_message(message)
+
+    assert email.automation_headers == {
+        "auto-submitted": "auto-replied",
+        "precedence": "bulk",
+        "list-id": "present",
+        "list-unsubscribe": "present",
+    }
+    dumped = email.model_dump_json()
+    assert "SECRET123" not in dumped
+    assert "news.example.com" not in dumped
+
+
+def test_long_automation_header_value_is_capped(gmail_message: LoadMessage) -> None:
+    message = gmail_message("plain_text")
+    message["payload"]["headers"].append({"name": "Precedence", "value": "x" * 500})
+
+    assert parse_message(message).automation_headers["precedence"] == "x" * 64
+
+
 def test_decodes_url_safe_base64_without_padding() -> None:
     data = base64.urlsafe_b64encode(b"?>>").rstrip(b"=").decode()
     assert "-" in data

@@ -33,12 +33,24 @@ _REAUTH_MESSAGE = (
 )
 _MAX_PAGE_SIZE = 500
 
+# Headers that mark automated or bulk mail. Values are kept for the two short,
+# enumerated headers; the list headers are recorded as present only, because their
+# values carry list addresses and unsubscribe tokens.
+_VALUE_HEADERS = ("auto-submitted", "precedence")
+_PRESENCE_HEADERS = ("list-id", "list-unsubscribe")
+AUTOMATION_HEADERS = _VALUE_HEADERS + _PRESENCE_HEADERS
+HEADER_PRESENT = "present"
+MAX_AUTOMATION_HEADER_LENGTH = 64
+
 
 class GmailAuthError(Exception):
     """Gmail credentials cannot be used and the user has to sign in again."""
 
 
 class RawEmail(BaseModel):
+    """One Gmail message. from_address is the From header's address as written; it is
+    not validated here and the From header can be forged."""
+
     model_config = ConfigDict(frozen=True)
 
     gmail_id: str
@@ -48,6 +60,21 @@ class RawEmail(BaseModel):
     subject: str
     received_at: datetime
     body_text: str
+    # Lowercase header name -> trimmed, lowercased value (at most 64 characters), or
+    # "present" for list headers. Only names in AUTOMATION_HEADERS appear.
+    automation_headers: dict[str, str] = {}
+
+
+def automation_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Pick the automation headers from lowercase-named message headers."""
+    found: dict[str, str] = {}
+    for name in _VALUE_HEADERS:
+        if name in headers:
+            found[name] = headers[name].strip().lower()[:MAX_AUTOMATION_HEADER_LENGTH]
+    for name in _PRESENCE_HEADERS:
+        if name in headers:
+            found[name] = HEADER_PRESENT
+    return found
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -142,6 +169,7 @@ def parse_message(message: dict[str, Any]) -> RawEmail:
         subject=headers.get("subject", ""),
         received_at=datetime.fromtimestamp(int(message["internalDate"]) / 1000, tz=UTC),
         body_text=extract_body_text(payload),
+        automation_headers=automation_headers(headers),
     )
 
 

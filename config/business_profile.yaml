@@ -1,9 +1,80 @@
-# Synthetic business used for development and evaluation.
+# Synthetic business used for development and evaluation only. A real business
+# supplies its own profile with its own services, keywords and urgency rules.
 name: Brightwell Facility Services
-services:
-  - Office cleaning
-  - Window cleaning
-  - Floor care
-  - Post-construction cleaning
+# Not checked by the qualification rules yet.
 service_area: Greater Brightwell region
 reply_tone: Friendly, professional and concise
+
+# Services the business offers. A service matches an enquiry when its name or one of
+# its keywords appears as whole words in the extracted request (intent_detail or a
+# requirements item). Matching ignores case, accents in composed form and punctuation.
+# A match is evidence of possible service fit, not a confirmed customer requirement;
+# matching does not understand negation.
+services:
+  - name: Office cleaning
+    keywords:
+      - commercial cleaning
+      - janitorial
+      - clean our office
+      - clean our offices
+      - cleaning our office
+      - cleaning our offices
+      - cleaning of our office
+      - cleaning of our offices
+      - workplace cleaning
+  - name: Window cleaning
+    keywords:
+      - window washing
+      - clean the windows
+      - cleaning the windows
+      - windows cleaned
+  - name: Floor care
+    keywords:
+      - floor cleaning
+      - floor polishing
+      - floor scrubbing
+      - carpet cleaning
+      - floor maintenance
+  - name: Post-construction cleaning
+    keywords:
+      - post construction clean
+      - after construction cleaning
+      - builders clean
+      - after the renovation
+      - after renovation cleaning
+      - construction cleanup
+
+# Services the business does not offer. An enquiry that matches only these is out of
+# scope; one that matches these and an offered service goes to manual review.
+excluded_services:
+  - name: Residential cleaning
+    keywords:
+      - home cleaning
+      - house cleaning
+      - domestic cleaning
+  - name: Pest control
+    keywords:
+      - pest
+      - pests
+      - rodent
+      - rodents
+
+# Priority: a relevant enquiry is high priority only when its extracted timeline
+# states explicit urgency. A negation phrase overrides every urgency signal.
+# Explicit calendar dates ("by 1 December") are not parsed and count as not urgent.
+urgency:
+  max_days: 14
+  phrases:
+    - asap
+    - as soon as possible
+    - urgent
+    - urgently
+    - immediately
+    - today
+    - tomorrow
+    - this week
+    - next week
+  negations:
+    - not urgent
+    - no rush
+    - no hurry
