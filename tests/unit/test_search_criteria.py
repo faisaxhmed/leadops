@@ -104,6 +104,25 @@ def test_free_mail_domain_is_rejected(domain: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "domain",
+    ["googlemail.com", "live.com", "proton.me", "protonmail.com", "gmx.de", "online.no", "PM.ME"],
+)
+def test_more_public_providers_are_rejected(domain: str) -> None:
+    assert rejection(email_domain=domain).field == "email_domain"
+
+
+def test_every_free_domain_is_lowercase_ascii() -> None:
+    from leadops.crm.search import FREE_DOMAINS
+
+    assert all(domain.isascii() and domain == domain.lower() for domain in FREE_DOMAINS)
+
+
+@pytest.mark.parametrize("domain", ["gmail.co", "notgmail.com", "mail.gmail.com", "nordvik.example"])
+def test_similar_company_domains_are_allowed(domain: str) -> None:
+    assert parse_search_criteria(email_domain=domain).email_domain == domain
+
+
+@pytest.mark.parametrize(
     "domain, normalized",
     [
         ("blåbær.no", "blåbær.no"),

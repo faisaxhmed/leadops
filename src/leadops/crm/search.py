@@ -9,12 +9,40 @@ from pydantic import BaseModel, ValidationError, field_validator, model_validato
 from leadops.email_address import parse_domain, parse_email
 from leadops.integrations.salesforce_adapter import escape_soql_string
 
+# Public email providers, in ASCII form. A domain search on one of these would match
+# unrelated people, so email_domain rejects them. Not exhaustive.
 FREE_DOMAINS = {
     "gmail.com",
+    "googlemail.com",
     "outlook.com",
+    "outlook.no",
     "hotmail.com",
+    "hotmail.co.uk",
+    "hotmail.no",
+    "live.com",
+    "live.no",
+    "msn.com",
     "yahoo.com",
+    "yahoo.co.uk",
+    "yahoo.no",
+    "ymail.com",
     "icloud.com",
+    "me.com",
+    "mac.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "gmx.com",
+    "gmx.net",
+    "gmx.de",
+    "web.de",
+    "mail.com",
+    "zoho.com",
+    "yandex.com",
+    "yandex.ru",
+    "mail.ru",
+    "online.no",
 }
 
 
@@ -161,7 +189,9 @@ def build_search_queries(criteria: SearchCriteria) -> list[SoqlQuery]:
     return queries
 
 
-_SEARCH_LIMIT = 10
+# Records returned per query (one criterion, one object). A query that returns this
+# many may have been cut off, so callers must treat its results as incomplete.
+SEARCH_LIMIT = 10
 _SELECTED_FIELDS = {
     "Lead": "Id, Company, Status, LastActivityDate",
     "Contact": "Id, AccountId, Account.Name, LastActivityDate",
@@ -185,6 +215,5 @@ def _any_of(conditions: Iterable[str]) -> str:
 def _query(sobject: str, condition: str) -> SoqlQuery:
     return SoqlQuery(
         sobject,
-        f"SELECT {_SELECTED_FIELDS[sobject]} FROM {sobject} WHERE {condition} "
-        f"LIMIT {_SEARCH_LIMIT}",
+        f"SELECT {_SELECTED_FIELDS[sobject]} FROM {sobject} WHERE {condition} LIMIT {SEARCH_LIMIT}",
     )
