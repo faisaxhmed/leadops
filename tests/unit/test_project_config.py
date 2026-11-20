@@ -34,6 +34,9 @@ def ignored_by_gitignore(path: str) -> bool:
         "token.json",
         "credentials.json",
         "leadops.db",
+        "data/leadops.db",
+        "data/leadops.db-wal",
+        "data/leadops.db-shm",
     ],
 )
 def test_gitignore_covers_secrets(path: str) -> None:

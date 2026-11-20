@@ -81,7 +81,9 @@ class ReviewItem:
     grant: Grant | None
 
 
-def _verified(conn: sqlite3.Connection, row_id: int) -> tuple[ActionRow, LeadAction | TaskAction]:
+def load_verified_action(
+    conn: sqlite3.Connection, row_id: int
+) -> tuple[ActionRow, LeadAction | TaskAction]:
     try:
         action = store.get_action(conn, row_id)
     except LookupError:
@@ -164,7 +166,7 @@ def verify_grant(
     not_found, integrity_failure, hash_mismatch, no_grant, denied, revoked, expired,
     authorizer_type_disabled.
     """
-    action, _ = _verified(conn, row_id)
+    action, _ = load_verified_action(conn, row_id)
     _check_presented(action, presented_hash)
     grant, reason = _grant_state(conn, action, now)
     if grant is None:
@@ -196,7 +198,7 @@ class AuthorizationService:
 
     def review(self, row_id: int) -> ReviewItem:
         """The exact stored envelope and hash to show before a decision."""
-        action, envelope = _verified(self._conn, row_id)
+        action, envelope = load_verified_action(self._conn, row_id)
         grant, _ = _grant_state(self._conn, action, self._clock())
         return ReviewItem(action, envelope, grant)
 
@@ -207,7 +209,7 @@ class AuthorizationService:
         a valid grant (a fresh grant after expiry, G27).
         """
         now = self._clock()
-        action, _ = _verified(self._conn, row_id)
+        action, _ = load_verified_action(self._conn, row_id)
         _check_presented(action, shown_hash)
         if action.status == "retry_allowed" and _grant_state(self._conn, action, now)[0]:
             raise AuthorizationError("already_granted", row_id)
@@ -247,7 +249,7 @@ class AuthorizationService:
         shown_hash: str,
         reviewer: Reviewer,
     ) -> None:
-        action, _ = _verified(self._conn, row_id)
+        action, _ = load_verified_action(self._conn, row_id)
         _check_presented(action, shown_hash)
         try:
             decide(

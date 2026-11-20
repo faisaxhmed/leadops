@@ -855,3 +855,19 @@ def test_failed_transaction_leaves_no_partial_state(conn: sqlite3.Connection) ->
         )
     assert conn.execute("SELECT count(*) FROM action_events").fetchone()[0] == events_before
     assert not conn.in_transaction
+
+
+def test_a_version_1_database_is_upgraded_with_the_not_sent_transitions(db_path: Path) -> None:
+    store.connect(db_path).close()
+    raw = sqlite3.connect(db_path)
+    raw.execute(
+        "DELETE FROM status_transitions WHERE from_status = 'not_sent' OR to_status = 'not_sent'"
+    )
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
+    upgraded = store.connect(db_path)
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 2
+    stored = set(upgraded.execute("SELECT from_status, to_status FROM status_transitions"))
+    assert stored == set(store.TRANSITIONS)
+    upgraded.close()

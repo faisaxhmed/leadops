@@ -30,6 +30,9 @@ def server_parameters(
     env.update(
         (key, value) for key, value in os.environ.items() if key.startswith(_SERVER_ENV_PREFIXES)
     )
+    # Only a write-mode server uses the action database, so only it learns where it is.
+    if mode == "write" and "LEADOPS_DB_PATH" in os.environ:
+        env["LEADOPS_DB_PATH"] = os.environ["LEADOPS_DB_PATH"]
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", _SERVER_MODULES[server], "--mode", mode],

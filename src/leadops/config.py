@@ -150,3 +150,18 @@ class ApprovalSettings(BaseSettings):
     )
 
     approval_ttl_hours: int = Field(24, ge=1, le=24)
+
+
+class StoreSettings(BaseSettings):
+    """Location of the action database, read from LEADOPS_DB_PATH."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="LEADOPS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    db_path: Path = Path("data/leadops.db")

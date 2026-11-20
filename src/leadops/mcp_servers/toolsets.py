@@ -14,6 +14,10 @@ ToolsetMode = Literal["read", "write"]
 TOOLSET_MODES: tuple[ToolsetMode, ...] = ("read", "write")
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
+# Create-only writes: they add a record and never change or remove an existing one.
+CREATE = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+)
 
 
 def parse_mode(argv: Sequence[str] | None = None) -> ToolsetMode:

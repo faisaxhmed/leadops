@@ -61,6 +61,7 @@ Status = Literal[
     "outcome_unknown",
     "retry_allowed",
     "needs_review",
+    "not_sent",
 ]
 Outcome = Literal["succeeded", "failed", "unknown", "not_sent"]
 Interface = Literal["cli", "dashboard"]
@@ -92,6 +93,11 @@ TRANSITIONS: frozenset[tuple[str, str]] = frozenset(
         ("failed", "needs_review"),
         ("retry_allowed", "executing"),
         ("retry_allowed", "rejected"),
+        # The execution was consumed but the gate sent nothing (revalidation could not
+        # be completed). A person decides whether to retry or abandon it.
+        ("executing", "not_sent"),
+        ("not_sent", "retry_allowed"),
+        ("not_sent", "rejected"),
     }
 )
 # Versions in these states no longer count as the live version of an action, and
@@ -99,7 +105,7 @@ TRANSITIONS: frozenset[tuple[str, str]] = frozenset(
 _DEAD_STATUSES = ("superseded", "rejected", "expired")
 _DEAD_SQL = ", ".join(f"'{status}'" for status in _DEAD_STATUSES)
 _RESULT_STATUSES = frozenset(
-    {"succeeded", "failed", "outcome_unknown", "retry_allowed", "needs_review"}
+    {"succeeded", "failed", "outcome_unknown", "retry_allowed", "needs_review", "not_sent"}
 )
 
 _SCHEMA_V1 = f"""
@@ -251,7 +257,15 @@ CREATE TRIGGER action_events_no_delete BEFORE DELETE ON action_events
 BEGIN SELECT RAISE(ABORT, 'action events are append-only'); END;
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1,)
+# Version 2 adds the not_sent status. A new database gets every transition from version
+# 1 (which inserts TRANSITIONS); an existing one gets the new pairs here.
+_SCHEMA_V2 = """
+INSERT OR IGNORE INTO status_transitions VALUES ('executing', 'not_sent');
+INSERT OR IGNORE INTO status_transitions VALUES ('not_sent', 'retry_allowed');
+INSERT OR IGNORE INTO status_transitions VALUES ('not_sent', 'rejected');
+"""
+
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2)
 
 
 class StateConflict(Exception):
@@ -721,7 +735,9 @@ def expire_approvals(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
         return rows
 
 
-def claim(conn: sqlite3.Connection, row_id: int, *, now: datetime) -> Claim:
+def claim(
+    conn: sqlite3.Connection, row_id: int, *, now: datetime, actor: str = "executor"
+) -> Claim:
     """Atomically start one attempt of an approved action (G14).
 
     Succeeds only if the action is approved or allowed to retry, has attempts left,
@@ -734,7 +750,7 @@ def claim(conn: sqlite3.Connection, row_id: int, *, now: datetime) -> Claim:
     with transaction(conn):
         cursor = conn.execute(
             f"""UPDATE actions SET status = 'executing', attempts = attempts + 1,
-                   last_actor = 'executor', updated_at = :now, error_code = NULL
+                   last_actor = :actor, updated_at = :now, error_code = NULL
                 WHERE row_id = :row_id
                   AND status IN ('approved', 'retry_allowed')
                   AND attempts < {MAX_ATTEMPTS}
@@ -744,7 +760,7 @@ def claim(conn: sqlite3.Connection, row_id: int, *, now: datetime) -> Claim:
                         AND dependency.status = 'succeeded'))
                   AND EXISTS (
                       SELECT 1 FROM authorizations g WHERE {_valid_grant("actions", "g")})""",
-            {"now": at, "row_id": row_id},
+            {"now": at, "row_id": row_id, "actor": actor},
         )
         if cursor.rowcount != 1:
             raise StateConflict(f"Action row {row_id} cannot be claimed")
@@ -808,13 +824,22 @@ def record_outcome(
     return cursor.rowcount == 1
 
 
-def void(conn: sqlite3.Connection, execution_id: str, *, now: datetime) -> bool:
+def void(
+    conn: sqlite3.Connection,
+    execution_id: str,
+    *,
+    now: datetime,
+    to_status: Literal["needs_review"] | None = None,
+    error_code: str = "claim_voided",
+    actor: str = "executor",
+) -> bool:
     """Close the gate on a claimed execution the server never consumed.
 
     Races with consume() on the same row: exactly one of them wins. When the void
     wins, no write can happen for this attempt, and the action returns to the status
-    it was claimed from. When it loses, the action stays executing for the caller to
-    resolve from the recorded outcome or by reconciliation.
+    it was claimed from, or to needs_review when to_status says so. When it loses, the
+    action stays executing for the caller to resolve from the recorded outcome or by
+    reconciliation.
     """
     with transaction(conn):
         cursor = conn.execute(
@@ -832,9 +857,9 @@ def void(conn: sqlite3.Connection, execution_id: str, *, now: datetime) -> bool:
             conn,
             row_id,
             ("executing",),
-            "approved" if attempt == 1 else "retry_allowed",
-            actor="executor",
+            to_status or ("approved" if attempt == 1 else "retry_allowed"),
+            actor=actor,
             now=now,
-            error_code="claim_voided",
+            error_code=error_code,
         )
         return True
