@@ -35,6 +35,7 @@ addresses, no extracted text and no CRM names.
 from collections.abc import Iterable
 from typing import Annotated, Literal, Protocol, Self
 
+import anyio
 from mcp.shared.exceptions import McpError
 from mcp.types import CallToolResult
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -314,17 +315,30 @@ class ToolSession(Protocol):
     async def call_tool(self, name: str, arguments: dict[str, object]) -> CallToolResult: ...
 
 
+# Known failures of the MCP session or its transport: a protocol error or timeout
+# reported by the server (McpError), a closed or broken stdio stream, or an operating
+# system or timeout error. Any other exception is a programming error and propagates.
+LOOKUP_FAILURES: tuple[type[BaseException], ...] = (
+    McpError,
+    anyio.ClosedResourceError,
+    anyio.BrokenResourceError,
+    anyio.EndOfStream,
+    OSError,
+    TimeoutError,
+)
+
+
 async def lookup_duplicates(session: ToolSession, plan: SearchPlan) -> tuple[SearchOutcome, ...]:
     """Run each planned search through search_crm in a read-mode crm session.
 
-    A tool error, a protocol error or a malformed result marks that search failed;
-    the other searches still run.
+    A tool error, a known session or transport failure (LOOKUP_FAILURES) or a
+    malformed result marks that search failed; the other searches still run.
     """
     outcomes: list[SearchOutcome] = []
     for search in plan.searches:
         try:
             result = await session.call_tool("search_crm", dict(search.arguments))
-        except McpError:
+        except LOOKUP_FAILURES:
             outcomes.append(SearchOutcome(kind=search.kind, failed=True))
             continue
         matches = None if result.isError else _matches(result)
