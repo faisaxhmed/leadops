@@ -1,6 +1,6 @@
 # LeadOps
 
-LeadOps is an inbound lead management prototype for small businesses. It reads enquiries from a Gmail inbox, checks them against Salesforce, and uses the Claude API to extract details and prepare replies, while deterministic Python owns the workflow and a person approves every write. It uses a dedicated Gmail test account, a Salesforce Developer org and synthetic data only. The repository currently contains the project structure, configuration, read-only Gmail and Salesforce adapters, and the `mail` and `crm` MCP servers with their read tools.
+LeadOps is an inbound lead management prototype for small businesses. It reads enquiries from a Gmail inbox, checks them against Salesforce, and uses the Claude API to extract details and prepare replies, while deterministic Python owns the workflow and a person approves every write. It uses a dedicated Gmail test account, a Salesforce Developer org and synthetic data only. The repository contains read-only Gmail access, Salesforce reads and create-only Lead and Task writes, the `mail` and `crm` MCP servers, the enquiry pipeline, deterministic action proposals, and a command line for reviewing, approving and executing those actions.
 
 ## Prerequisites
 
@@ -9,7 +9,7 @@ LeadOps is an inbound lead management prototype for small businesses. It reads e
 - A Salesforce Developer org with:
   - an External Client App with the client credentials flow enabled and a Run As user set
   - a unique External ID text field `LeadOps_Key__c` on Lead
-  - a text field `LeadOps_Action_Key__c` on Activity
+  - a text field `LeadOps_Action_Key__c` on Activity, marked External ID and Unique (case-insensitive). Task writes are refused until Salesforce reports it as unique.
 
 ## Setup
 
@@ -47,6 +47,39 @@ uv run python -m leadops.mcp_servers.crm_server --mode read
 | crm | `get_crm_activity` | Open task count, short open task subjects and last activity date |
 
 CRM tools never return email addresses, phone numbers or free-text fields. `leadops.mcp_client` starts a server and discovers its tools; servers receive only `GMAIL_*` and `SF_*` variables from the parent environment.
+
+## Reviewing and executing CRM actions
+
+The command line processes one enquiry, stores the Salesforce actions it proposes, and
+lets a person review, approve and execute them. Nothing is approved, executed or retried
+unless the matching command is run. Every command except `inbox` and `process` first marks
+expired approvals and settles executions that were interrupted.
+
+```
+uv run python -m leadops.cli inbox                      # Gmail IDs of new enquiries
+uv run python -m leadops.cli process GMAIL_ID           # pipeline + proposals (calls Claude)
+uv run python -m leadops.cli list                       # actions and their status
+uv run python -m leadops.cli show ROW                   # exact fields, CRM evidence, flags, hash
+uv run python -m leadops.cli approve ROW --hash PREFIX --as NAME
+uv run python -m leadops.cli deny ROW --hash PREFIX --as NAME
+uv run python -m leadops.cli revoke ROW --hash PREFIX --as NAME
+uv run python -m leadops.cli execute ROW --as NAME      # one attempt, writes to Salesforce
+uv run python -m leadops.cli reconcile ROW              # after an unknown outcome or key conflict
+uv run python -m leadops.cli retry ROW --as NAME        # another attempt, when allowed
+uv run python -m leadops.cli recover                    # expiry and interrupted executions only
+```
+
+- `PREFIX` is at least the first 12 characters of the hash printed by `show`; the approval
+  is bound to that exact payload and is valid for `LEADOPS_APPROVAL_TTL_HOURS` (at most 24).
+- `NAME` is your reviewer name (letters, digits, `.`, `_`, `-`); it is recorded with every
+  decision and execution.
+- Outcomes: `SUCCEEDED` (record created), `FAILED` (Salesforce rejected it, nothing
+  written), `NOT SENT` (checks could not finish, nothing written), `OUTCOME UNKNOWN` (run
+  `reconcile` before anything else) and `NEEDS REVIEW` (CRM data changed or is ambiguous;
+  nothing is retried).
+- Leads and Tasks are only ever created, never updated or deleted. A Task for a new Lead
+  waits until that Lead has been created.
+- Actions are stored in `LEADOPS_DB_PATH` (default `data/leadops.db`, ignored by git).
 
 ## Tests (offline)
 

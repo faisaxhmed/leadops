@@ -110,7 +110,7 @@ class Executor:
     def __init__(
         self,
         conn: sqlite3.Connection,
-        tools: WriteTools,
+        tools: WriteTools | None,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         stale_after: timedelta = DEFAULT_STALE_AFTER,
@@ -127,6 +127,7 @@ class Executor:
         action = store.get_action(self._conn, row_id)
         if action.kind not in TOOLS:
             return self._report(row_id, "unknown_kind")
+        tools = self._write_tools()
         try:
             claim = store.claim(
                 self._conn, row_id, now=self._clock(), actor=f"human:{requested_by.reviewer_id}"
@@ -139,7 +140,7 @@ class Executor:
             "payload_hash": action.payload_hash,
         }
         try:
-            reply = await self._tools.call(TOOLS[action.kind], arguments)
+            reply = await tools.call(TOOLS[action.kind], arguments)
             result = ExecutionResult.model_validate(reply)
         except Exception as exc:
             logger.warning("Write tool call failed: %s", type(exc).__name__)
@@ -216,8 +217,9 @@ class Executor:
             or (action.status == "failed" and action.error_code in KEY_CONFLICT_CODES)
         ):
             return self._report(row_id, "not_reconcilable")
+        tools = self._write_tools()
         try:
-            reply = await self._tools.call(
+            reply = await tools.call(
                 "reconcile_action", {"action_row": row_id, "payload_hash": action.payload_hash}
             )
             result = ReconcileResult.model_validate(reply)
@@ -261,6 +263,12 @@ class Executor:
         )
 
     # Helpers
+
+    def _write_tools(self) -> WriteTools:
+        # Recovery and retry decisions need no server; execution and reconciliation do.
+        if self._tools is None:
+            raise RuntimeError("This executor has no write tools")
+        return self._tools
 
     def _execution(self, execution_id: str) -> tuple:
         return self._conn.execute(

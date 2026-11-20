@@ -23,44 +23,10 @@ from leadops.integrations.salesforce_adapter import (
 from leadops.mcp_servers import crm_server
 
 from action_factories import lead_envelope, task_envelope
-from fake_crm import NOW, SECRET_MESSAGE, Clock, FakeSalesforce, Searches
+from fake_crm import NOW, SECRET_MESSAGE, Clock, FakeSalesforce, GateTools, Searches
 
 TTL = timedelta(hours=24)
 FAISA = Reviewer("faisa", "cli")
-KINDS = {"create_lead": "crm.create_lead", "create_followup_task": "crm.create_followup_task"}
-
-
-class GateTools:
-    """The write tools called in-process on a real gate, with failures injected."""
-
-    def __init__(self, gate: Gate) -> None:
-        self.gate = gate
-        self.calls: list[str] = []
-        self.fail_before = False
-        self.fail_after = False
-        self.reply: dict[str, Any] | None = None
-        self.skip_server = False
-        self.before: Callable[[], None] | None = None
-
-    async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        self.calls.append(name)
-        if self.before:
-            self.before()
-        if self.fail_before:
-            raise ConnectionError("pipe closed")
-        if not self.skip_server:
-            if name == "reconcile_action":
-                result = self.gate.reconcile(arguments["action_row"], arguments["payload_hash"])
-            else:
-                result = self.gate.execute(
-                    KINDS[name],  # type: ignore[arg-type]
-                    arguments["execution_id"],
-                    arguments["claim_token"],
-                    arguments["payload_hash"],
-                )
-        if self.fail_after:
-            raise TimeoutError("response lost")
-        return self.reply if self.reply is not None else result.model_dump()
 
 
 @pytest.fixture

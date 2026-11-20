@@ -462,6 +462,33 @@ def insert_proposal(
         return _insert(conn, envelope, actor=actor, now=now, depends_on=depends_on)
 
 
+def insert_proposals(
+    conn: sqlite3.Connection,
+    lead: LeadAction | None,
+    task: TaskAction | None,
+    *,
+    actor: str,
+    now: datetime,
+) -> tuple[int | None, int | None]:
+    """Store an enquiry's Lead and Task proposals in one transaction.
+
+    A Task that refers to the Lead proposed with it depends on that Lead's row.
+    """
+    with transaction(conn):
+        lead_row = (
+            None if lead is None else _insert(conn, lead, actor=actor, now=now, depends_on=None)
+        )
+        task_row = None
+        if task is not None:
+            depends_on = (
+                lead_row
+                if lead_row is not None and task.basis.duplicate_status == ("no_match")
+                else None
+            )
+            task_row = _insert(conn, task, actor=actor, now=now, depends_on=depends_on)
+        return lead_row, task_row
+
+
 def supersede(
     conn: sqlite3.Connection,
     old_row: int,

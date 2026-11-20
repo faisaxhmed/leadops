@@ -1,10 +1,12 @@
 """Fake Salesforce, search and clock for the execution gate and executor tests."""
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from leadops.actions.gate import Gate
 from leadops.integrations.salesforce_adapter import (
     KEY_FIELDS,
     KeyFieldStatus,
@@ -12,6 +14,7 @@ from leadops.integrations.salesforce_adapter import (
     SalesforceWriteUncertain,
 )
 
+KINDS = {"create_lead": "crm.create_lead", "create_followup_task": "crm.create_followup_task"}
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 # Text that must never appear in tool results or logs.
 SECRET_MESSAGE = "duplicate value found: kari@fjordbakeri.no on Fjord Bakeri"
@@ -82,3 +85,36 @@ class Searches:
         if found is None:
             raise SalesforceAPIError(500, "UNKNOWN_EXCEPTION", SECRET_MESSAGE)
         return [type("Match", (), {"record_id": record_id})() for record_id in found]
+
+
+class GateTools:
+    """The write tools called in-process on a real gate, with failures injected."""
+
+    def __init__(self, gate: Gate) -> None:
+        self.gate = gate
+        self.calls: list[str] = []
+        self.fail_before = False
+        self.fail_after = False
+        self.reply: dict[str, Any] | None = None
+        self.skip_server = False
+        self.before: Callable[[], None] | None = None
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(name)
+        if self.before:
+            self.before()
+        if self.fail_before:
+            raise ConnectionError("pipe closed")
+        if not self.skip_server:
+            if name == "reconcile_action":
+                result = self.gate.reconcile(arguments["action_row"], arguments["payload_hash"])
+            else:
+                result = self.gate.execute(
+                    KINDS[name],  # type: ignore[arg-type]
+                    arguments["execution_id"],
+                    arguments["claim_token"],
+                    arguments["payload_hash"],
+                )
+        if self.fail_after:
+            raise TimeoutError("response lost")
+        return self.reply if self.reply is not None else result.model_dump()
