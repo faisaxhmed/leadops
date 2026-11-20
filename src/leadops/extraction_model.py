@@ -252,9 +252,8 @@ class ClaudeExtractionModel:
         *,
         http_client: anthropic.DefaultHttpxClient | None = None,
     ) -> Self:
-        install_sdk_log_filter()
-        client = anthropic.Anthropic(
-            api_key=settings.api_key.get_secret_value(),
+        client = build_client(
+            settings.api_key.get_secret_value(),
             max_retries=settings.extraction_transport_retries,
             timeout=settings.extraction_timeout_seconds,
             http_client=http_client,
@@ -282,51 +281,79 @@ class ClaudeExtractionModel:
 
     def complete(self, enquiry: Enquiry, *, larger_output: bool = False) -> ModelReply:
         params = self.request_params(enquiry, larger_output=larger_output)
-        try:
-            raw = self._client.messages.with_raw_response.create(**params)
-        except anthropic.APIError as error:
-            # Not chained: the SDK error holds the request, including its headers.
-            raise _logged(_failure(error)) from None
-        try:
-            message = raw.parse()
-        except (json.JSONDecodeError, anthropic.APIError):
-            failure = ExtractionModelError(
-                "invalid_response",
-                status_code=raw.http_response.status_code,
-                request_id=raw.request_id,
-            )
-            raise _logged(failure) from None
+        return send_request(self._client, params, purpose="Extraction")
 
-        texts = [block.text for block in message.content if block.type == "text"]
-        reply = ModelReply(
-            text="".join(texts) if texts else None,
-            stop_reason=message.stop_reason,
-            refusal_category=message.stop_details.category if message.stop_details else None,
-            model=message.model,
+
+def build_client(
+    api_key: str,
+    *,
+    max_retries: int,
+    timeout: float,
+    http_client: anthropic.DefaultHttpxClient | None = None,
+) -> anthropic.Anthropic:
+    """A client for LeadOps Claude calls, with the SDK log filter installed."""
+    install_sdk_log_filter()
+    return anthropic.Anthropic(
+        api_key=api_key, max_retries=max_retries, timeout=timeout, http_client=http_client
+    )
+
+
+def send_request(
+    client: anthropic.Anthropic, params: dict[str, Any], *, purpose: str
+) -> ModelReply:
+    """Send one Messages API request and return the complete response as a ModelReply.
+
+    Shared by every LeadOps Claude call. Failures raise ExtractionModelError with a
+    kind, status code and request ID only. Logs counts and IDs, never content; purpose
+    names the call in the log ("Extraction", "Drafting").
+    """
+    try:
+        raw = client.messages.with_raw_response.create(**params)
+    except anthropic.APIError as error:
+        # Not chained: the SDK error holds the request, including its headers.
+        raise _logged(_failure(error), purpose) from None
+    try:
+        message = raw.parse()
+    except (json.JSONDecodeError, anthropic.APIError):
+        failure = ExtractionModelError(
+            "invalid_response",
+            status_code=raw.http_response.status_code,
             request_id=raw.request_id,
-            input_tokens=message.usage.input_tokens,
-            output_tokens=message.usage.output_tokens,
-            transport_retries=raw.retries_taken,
-            max_tokens=params["max_tokens"],
         )
-        logger.info(
-            "Extraction call: model=%s request_id=%s stop_reason=%s input_tokens=%d "
-            "output_tokens=%d transport_retries=%d max_tokens=%d text_length=%d",
-            reply.model,
-            reply.request_id,
-            reply.stop_reason,
-            reply.input_tokens,
-            reply.output_tokens,
-            reply.transport_retries,
-            reply.max_tokens,
-            len(reply.text or ""),
-        )
-        return reply
+        raise _logged(failure, purpose) from None
+
+    texts = [block.text for block in message.content if block.type == "text"]
+    reply = ModelReply(
+        text="".join(texts) if texts else None,
+        stop_reason=message.stop_reason,
+        refusal_category=message.stop_details.category if message.stop_details else None,
+        model=message.model,
+        request_id=raw.request_id,
+        input_tokens=message.usage.input_tokens,
+        output_tokens=message.usage.output_tokens,
+        transport_retries=raw.retries_taken,
+        max_tokens=params["max_tokens"],
+    )
+    logger.info(
+        "%s call: model=%s request_id=%s stop_reason=%s input_tokens=%d "
+        "output_tokens=%d transport_retries=%d max_tokens=%d text_length=%d",
+        purpose,
+        reply.model,
+        reply.request_id,
+        reply.stop_reason,
+        reply.input_tokens,
+        reply.output_tokens,
+        reply.transport_retries,
+        reply.max_tokens,
+        len(reply.text or ""),
+    )
+    return reply
 
 
-def _logged(failure: ExtractionModelError) -> ExtractionModelError:
+def _logged(failure: ExtractionModelError, purpose: str) -> ExtractionModelError:
     logger.warning(
-        "Extraction call failed: kind=%s status=%s request_id=%s",
+        "%s call failed: kind=%s status=%s request_id=%s",
+        purpose,
         failure.kind,
         failure.status_code,
         failure.request_id,

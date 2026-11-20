@@ -212,22 +212,24 @@ def extract_lead(
         latency_ms = _elapsed_ms(clock, started)
 
         if reply.stop_reason == "refusal":
-            records.append(_record(attempt, "refusal", reply, latency_ms))
+            records.append(attempt_record(attempt, "refusal", reply, latency_ms))
             return _finish(_blocked("refusal", records))
 
-        payload, unusable = _parse(reply)
+        payload, unusable = parse_reply(reply)
         if unusable is not None:
-            records.append(_record(attempt, "unusable", reply, latency_ms, unusable))
+            records.append(attempt_record(attempt, "unusable", reply, latency_ms, unusable))
             larger_output = unusable == "max_tokens"
             continue
 
-        records.append(_record(attempt, "usable", reply, latency_ms))
+        records.append(attempt_record(attempt, "usable", reply, latency_ms))
         return _finish(_classify(recover(payload, attempt), records))
 
     return _finish(_blocked("attempts_exhausted", records))
 
 
-def _parse(reply: ModelReply) -> tuple[dict[str, object], UnusableKind | None]:
+def parse_reply(reply: ModelReply) -> tuple[dict[str, object], UnusableKind | None]:
+    """The JSON object in a complete reply, or why the reply is unusable. Shared by
+    every structured-output call (extraction and drafting)."""
     if reply.stop_reason == "max_tokens":
         return {}, "max_tokens"
     if reply.stop_reason == "model_context_window_exceeded":
@@ -314,7 +316,7 @@ def _blocked(reason: BlockReason, records: list[AttemptRecord]) -> ExtractionOut
     return ExtractionOutcome(status="blocked", block_reason=reason, attempts=tuple(records))
 
 
-def _record(
+def attempt_record(
     attempt: int,
     outcome: AttemptOutcome,
     reply: ModelReply,

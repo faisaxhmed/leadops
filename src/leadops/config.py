@@ -96,3 +96,38 @@ class ExtractionSettings(BaseSettings):
         if self.extraction_max_tokens_cap < self.extraction_max_tokens:
             raise ValueError("ANTHROPIC_EXTRACTION_MAX_TOKENS_CAP must be at least max_tokens")
         return self
+
+
+# Reply drafting starts on the same small model as extraction; Haiku and Sonnet are to be
+# compared on labelled drafts before a production choice. Change it with
+# ANTHROPIC_DRAFTING_MODEL; the model must support structured outputs.
+DEFAULT_DRAFTING_MODEL = "claude-haiku-5-5"
+
+
+class DraftingSettings(BaseSettings):
+    """Claude API settings for reply drafting, read from ANTHROPIC_* variables."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="ANTHROPIC_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    api_key: SecretStr
+    drafting_model: str = Field(DEFAULT_DRAFTING_MODEL, pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    drafting_effort: Effort = "medium"
+    # Covers thinking as well as the JSON answer.
+    drafting_max_tokens: int = Field(4096, ge=1024, le=64000)
+    # Budget for the second attempt after a cut-off: twice max_tokens, never above this.
+    drafting_max_tokens_cap: int = Field(8192, ge=1024, le=64000)
+    drafting_timeout_seconds: float = Field(60.0, gt=0, le=600)
+    drafting_transport_retries: int = Field(2, ge=0, le=5)
+
+    @model_validator(mode="after")
+    def check_token_cap(self) -> Self:
+        if self.drafting_max_tokens_cap < self.drafting_max_tokens:
+            raise ValueError("ANTHROPIC_DRAFTING_MAX_TOKENS_CAP must be at least max_tokens")
+        return self

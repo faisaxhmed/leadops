@@ -13,7 +13,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import CallToolResult
 
 from leadops import mcp_client
-from leadops.config import ExtractionSettings, Settings
+from leadops.config import DraftingSettings, ExtractionSettings, Settings
 
 import live_gate
 import network_guard
@@ -64,6 +64,7 @@ def isolated_configuration(tmp_path_factory: pytest.TempPathFactory) -> Iterator
             patch.delenv(name)
         patch.setitem(Settings.model_config, "env_file", None)
         patch.setitem(ExtractionSettings.model_config, "env_file", None)
+        patch.setitem(DraftingSettings.model_config, "env_file", None)
         patch.chdir(tmp_path_factory.mktemp("cwd"))
         patch.setattr(mcp_client, "get_default_environment", _guarded_child_environment)
         yield
