@@ -39,17 +39,11 @@ from typing import Any, TextIO
 
 import anyio
 
+from leadops import enquiries
 from leadops.actions import store
-from leadops.actions.authorization import (
-    AuthorizationError,
-    AuthorizationService,
-    Reviewer,
-    load_verified_action,
-)
-from leadops.actions.envelope import LeadAction, LeadRef
-from leadops.actions.executor import Executor, McpWriteTools, Report, WriteTools
-from leadops.actions.gate import lead_fields
-from leadops.actions.proposals import build_proposals, store_proposals
+from leadops.actions.authorization import Reviewer
+from leadops.actions.executor import McpWriteTools, Report, WriteTools
+from leadops.app_service import AppService, ServiceError, TaskWho
 from leadops.integrations.gmail_adapter import RawEmail
 from leadops.pipeline import EnquiryResult
 
@@ -184,8 +178,8 @@ def cmd_process(rt: Runtime, args: argparse.Namespace) -> None:
         file=out,
     )
     print(f"  recommendations: {', '.join(result.recommendations.actions)}", file=out)
-    plan = build_proposals(result, raw)
-    stored = store_proposals(conn=rt.conn, plan=plan, actor="proposer", now=rt.clock())
+    recorded = enquiries.process_and_record(rt.conn, result, raw, now=rt.clock())
+    plan, stored = recorded.plan, recorded.stored
     for label, row, skip in (
         ("Lead", stored.lead_row, plan.lead_skip),
         ("Task", stored.task_row, plan.task_skip),
@@ -200,70 +194,68 @@ def cmd_process(rt: Runtime, args: argparse.Namespace) -> None:
 
 
 def cmd_list(rt: Runtime, args: argparse.Namespace) -> None:
-    where = "" if args.all else "WHERE status NOT IN ('superseded', 'rejected')"
-    rows = rt.conn.execute(
-        f"""SELECT row_id, kind, version, status, attempts, depends_on, enquiry_id,
-                   payload_hash, error_code
-            FROM actions {where} ORDER BY row_id"""
-    ).fetchall()
+    rows = _app(rt).list_actions(include_closed=args.all)
     if not rows:
         print("No actions.", file=rt.out)
         return
-    for row_id, kind, version, status, attempts, depends_on, enquiry, digest, code in rows:
-        after = f" after {depends_on}" if depends_on else ""
-        reason = f" [{code}]" if code else ""
+    for row in rows:
+        after = f" after {row.depends_on}" if row.depends_on else ""
+        reason = f" [{row.error_code}]" if row.error_code else ""
         print(
-            f"{row_id:>4}  {kind:<25} v{version}  {digest[:MIN_HASH_PREFIX]}  "
-            f"enquiry {enquiry}{after}  attempts {attempts}  "
-            f"{STATUS_LABELS.get(status, status)}{reason}",
+            f"{row.row_id:>4}  {row.kind:<25} v{row.version}  "
+            f"{row.payload_hash[:MIN_HASH_PREFIX]}  "
+            f"enquiry {row.enquiry_id}{after}  attempts {row.attempts}  "
+            f"{STATUS_LABELS.get(row.status, row.status)}{reason}",
             file=rt.out,
         )
 
 
 def cmd_show(rt: Runtime, args: argparse.Namespace) -> None:
-    action, envelope = _verified(rt, args.row)
+    app = _app(rt)
+    try:
+        detail = app.action_detail(args.row)
+    except ServiceError as exc:
+        raise CommandError(f"Action {args.row}: {exc.code}") from None
+    action = detail.action
     out = rt.out
     print(f"Action {action.row_id}: {action.kind}, version {action.version}", file=out)
     print(f"Status: {_status_line(action.status, action.error_code)}", file=out)
     print(f"Enquiry: {action.enquiry_id}", file=out)
     print(f"Hash: {action.payload_hash}", file=out)
     print(f"  approve with --hash {action.payload_hash[:MIN_HASH_PREFIX]}", file=out)
-    sobject = "Lead" if isinstance(envelope, LeadAction) else "Task"
     print(
-        f"Salesforce: create one {sobject} (never updates an existing record); "
-        f"{envelope.target.key_field} = {envelope.target.key}",
+        f"Salesforce: create one {detail.sobject} (never updates an existing record); "
+        f"{detail.key_field} = {detail.key}",
         file=out,
     )
     print("Fields to write:", file=out)
-    for name, value in _fields(rt, envelope).items():
+    if detail.who is not None:
+        print(f"  WhoId: {_who_text(detail.who)}", file=out)
+    for name, value in detail.fields:
         print(f"  {name}: {value}", file=out)
-    if isinstance(envelope, LeadAction):
-        allow = "true" if envelope.payload.allow_duplicate_save else "false"
+    if detail.allow_duplicate_save is not None:
+        allow = "true" if detail.allow_duplicate_save else "false"
         print(f"  (duplicate rule header allowSave={allow})", file=out)
-    basis = envelope.basis
-    print(f"CRM evidence: duplicate status {basis.duplicate_status}", file=out)
-    print(
-        "  candidates: " + (", ".join(basis.candidate_ids) if basis.candidate_ids else "none"),
-        file=out,
-    )
+    print(f"CRM evidence: duplicate status {detail.duplicate_status}", file=out)
+    candidates = ", ".join(detail.candidate_ids) if detail.candidate_ids else "none"
+    print(f"  candidates: {candidates}", file=out)
     print("  searches re-run before writing:", file=out)
-    for search in basis.searches:
+    for search in detail.searches:
         print(f"    {search.criterion} = {search.value}", file=out)
     print("Review flags:", file=out)
-    for flag in envelope.review_flags or ("none",):
+    for flag in detail.review_flags or ("none",):
         print(f"  {flag}" + (f": {FLAG_TEXT[flag]}" if flag in FLAG_TEXT else ""), file=out)
-    if action.depends_on is not None:
-        dependency = store.get_action(rt.conn, action.depends_on)
+    dependency = detail.dependency
+    if dependency is not None:
         print(
             f"Depends on: action {dependency.row_id} ({dependency.kind}), "
             f"{STATUS_LABELS.get(dependency.status, dependency.status)}",
             file=out,
         )
-    item = _service(rt).review(args.row)
-    if item.grant is not None:
+    if detail.grant is not None:
         print(
-            f"Approval: by {item.grant.authorizer_id} ({item.grant.interface}), "
-            f"valid until {item.grant.expires_at}",
+            f"Approval: by {detail.grant.authorizer_id} ({detail.grant.interface}), "
+            f"valid until {detail.grant.expires_at}",
             file=out,
         )
     else:
@@ -271,63 +263,66 @@ def cmd_show(rt: Runtime, args: argparse.Namespace) -> None:
     if action.external_id:
         print(f"Salesforce record: {action.external_id}", file=out)
     print("History:", file=out)
-    for from_status, to_status, actor, code, at in rt.conn.execute(
-        """SELECT from_status, to_status, actor, error_code, at FROM action_events
-           WHERE action_row = ? ORDER BY event_id""",
-        (args.row,),
-    ):
-        reason = f" [{code}]" if code else ""
-        print(f"  {at}  {from_status or '-'} -> {to_status}  by {actor}{reason}", file=out)
+    for event in app.action_history(args.row):
+        reason = f" [{event.error_code}]" if event.error_code else ""
+        print(
+            f"  {event.at}  {event.from_status or '-'} -> {event.to_status}  "
+            f"by {event.actor}{reason}",
+            file=out,
+        )
 
 
 def cmd_decide(rt: Runtime, args: argparse.Namespace) -> None:
     reviewer = _reviewer(args)
-    action, _ = _verified(rt, args.row)
+    app = _app(rt)
+    action = _verified(app, args.row)
     digest = _confirmed_hash(action.payload_hash, args.hash)
-    service = _service(rt)
     try:
         if args.command == "approve":
-            grant = service.grant(args.row, digest, reviewer)
+            grant = app.approve(args.row, digest, reviewer)
             print(
                 f"Action {args.row} approved by {reviewer.reviewer_id}, valid until "
                 f"{grant.expires_at}. Nothing has been executed; run: execute {args.row}",
                 file=rt.out,
             )
         elif args.command == "deny":
-            service.deny(args.row, digest, reviewer)
+            app.reject(args.row, digest, reviewer)
             print(f"Action {args.row} rejected.", file=rt.out)
         else:
-            service.revoke(args.row, digest, reviewer)
+            app.revoke(args.row, digest, reviewer)
             print(f"Action {args.row} approval revoked; it will not be executed.", file=rt.out)
-    except AuthorizationError as exc:
+    except ServiceError as exc:
         raise CommandError(f"Refused: {exc.code}") from None
+
+
+# execute, reconcile and retry name the action by row only; the CLI passes the hash of
+# the verified action it just loaded, which the service checks again.
 
 
 def cmd_execute(rt: Runtime, args: argparse.Namespace) -> None:
     reviewer = _reviewer(args)
-    _verified(rt, args.row)
-    _print_report(rt, _run_executor(rt, lambda executor: executor.execute(args.row, reviewer)))
+    app = _app(rt)
+    digest = _verified(app, args.row).payload_hash
+    _print_report(rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools))
 
 
 def cmd_reconcile(rt: Runtime, args: argparse.Namespace) -> None:
-    _verified(rt, args.row)
-    _print_report(rt, _run_executor(rt, lambda executor: executor.reconcile(args.row)))
+    app = _app(rt)
+    digest = _verified(app, args.row).payload_hash
+    _print_report(rt, _run(app.reconcile, args.row, digest, rt.write_tools))
 
 
 def cmd_retry(rt: Runtime, args: argparse.Namespace) -> None:
     reviewer = _reviewer(args)
-    action, _ = _verified(rt, args.row)
-    if action.status in ("not_sent", "failed"):
-        allowed = Executor(rt.conn, None, clock=rt.clock).allow_retry(args.row, reviewer)
-        if allowed.status != "retry_allowed":
-            status = _status_line(action.status, action.error_code)
-            raise CommandError(f"Action {args.row} cannot be retried: {status}")
+    app = _app(rt)
+    digest = _verified(app, args.row).payload_hash
+    try:
+        allowed_now = app.allow_retry(args.row, digest, reviewer)
+    except ServiceError as exc:
+        raise CommandError(_retry_refusal(args.row, exc)) from None
+    if allowed_now:
         print(f"Retry allowed by {reviewer.reviewer_id}.", file=rt.out)
-    elif action.status == "outcome_unknown":
-        raise CommandError(f"Run reconcile {args.row} first: the last attempt may have succeeded")
-    elif action.status != "retry_allowed":
-        raise CommandError(f"Action {args.row} is not retryable ({action.status})")
-    _print_report(rt, _run_executor(rt, lambda executor: executor.execute(args.row, reviewer)))
+    _print_report(rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools))
 
 
 def cmd_recover(rt: Runtime, args: argparse.Namespace) -> None:
@@ -355,23 +350,40 @@ _PREPARED = set(COMMANDS) - {"inbox", "process"}
 
 
 def _prepare(rt: Runtime) -> None:
-    now = rt.clock()
-    for row_id in store.expire_approvals(rt.conn, now=now):
+    preparation = _app(rt).prepare()
+    for row_id in preparation.expired:
         print(f"Approval of action {row_id} expired.", file=rt.out)
-    for report in Executor(rt.conn, None, clock=rt.clock).recover_stale():
+    for report in preparation.recovered:
         print(f"Recovered stale action {report.row_id}:", file=rt.out)
         _print_report(rt, report)
 
 
-def _service(rt: Runtime) -> AuthorizationService:
-    return AuthorizationService(rt.conn, ttl=rt.ttl, clock=rt.clock)
+def _app(rt: Runtime) -> AppService:
+    return AppService(rt.conn, ttl=rt.ttl, clock=rt.clock)
 
 
-def _verified(rt: Runtime, row_id: int) -> Any:
+def _verified(app: AppService, row_id: int) -> store.ActionRow:
     try:
-        return load_verified_action(rt.conn, row_id)
-    except AuthorizationError as exc:
+        return app.verified_action(row_id)
+    except ServiceError as exc:
         raise CommandError(f"Action {row_id}: {exc.code}") from None
+
+
+def _run(operation: Callable[..., Awaitable[Report]], *args: Any) -> Report:
+    try:
+        return anyio.run(operation, *args)
+    except ServiceError as exc:
+        raise CommandError(f"Action {args[0]}: {exc.code}") from None
+
+
+def _retry_refusal(row_id: int, exc: ServiceError) -> str:
+    if exc.code == "reconcile_first":
+        return f"Run reconcile {row_id} first: the last attempt may have succeeded"
+    if exc.code == "retry_refused":
+        return f"Action {row_id} cannot be retried: {_status_line(exc.status, exc.error_code)}"
+    if exc.code == "not_retryable":
+        return f"Action {row_id} is not retryable ({exc.status})"
+    return f"Action {row_id}: {exc.code}"
 
 
 def _reviewer(args: argparse.Namespace) -> Reviewer:
@@ -392,32 +404,10 @@ def _confirmed_hash(digest: str, prefix: str) -> str:
     return digest
 
 
-def _fields(rt: Runtime, envelope: Any) -> dict[str, str]:
-    if isinstance(envelope, LeadAction):
-        return lead_fields(envelope)
-    who = envelope.payload.who
-    if isinstance(who, LeadRef):
-        row = rt.conn.execute(
-            "SELECT max(row_id) FROM actions WHERE idempotency_key = ?", (who.lead_key,)
-        ).fetchone()[0]
-        who_text = f"the Lead created by action {row} ({who.lead_key})"
-    else:
-        who_text = who.record_id
-    return {
-        "WhoId": who_text,
-        "Subject": envelope.payload.subject,
-        "Priority": envelope.payload.priority,
-        "Status": envelope.payload.status,
-        "LeadOps_Action_Key__c": envelope.target.key,
-    }
-
-
-def _run_executor(rt: Runtime, run: Callable[[Executor], Awaitable[Report]]) -> Report:
-    async def go() -> Report:
-        async with rt.write_tools() as tools:
-            return await run(Executor(rt.conn, tools, clock=rt.clock))
-
-    return anyio.run(go)
+def _who_text(who: TaskWho) -> str:
+    if who.record_id is not None:
+        return who.record_id
+    return f"the Lead created by action {who.lead_action_row} ({who.lead_key})"
 
 
 def _status_line(status: str, code: str | None) -> str:

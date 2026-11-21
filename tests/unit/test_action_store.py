@@ -857,17 +857,124 @@ def test_failed_transaction_leaves_no_partial_state(conn: sqlite3.Connection) ->
     assert not conn.in_transaction
 
 
-def test_a_version_1_database_is_upgraded_with_the_not_sent_transitions(db_path: Path) -> None:
-    store.connect(db_path).close()
-    raw = sqlite3.connect(db_path)
-    raw.execute(
-        "DELETE FROM status_transitions WHERE from_status = 'not_sent' OR to_status = 'not_sent'"
-    )
-    raw.execute("PRAGMA user_version = 1")
-    raw.commit()
+def database_at_version(db_path: Path, version: int) -> None:
+    """A database built by the first `version` migrations only, as older code left it."""
+    raw = sqlite3.connect(db_path, isolation_level=None)
+    raw.execute("BEGIN")
+    for number in range(version):
+        for statement in store._statements(store.MIGRATIONS[number]):
+            raw.execute(statement)
+        if number == 0:
+            version_1 = sorted(pair for pair in store.TRANSITIONS if "not_sent" not in pair)
+            raw.executemany("INSERT INTO status_transitions VALUES (?, ?)", version_1)
+    raw.execute(f"PRAGMA user_version = {version}")
+    raw.execute("COMMIT")
     raw.close()
+
+
+def test_a_version_1_database_is_upgraded_with_the_not_sent_transitions(db_path: Path) -> None:
+    database_at_version(db_path, 1)
     upgraded = store.connect(db_path)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(store.MIGRATIONS)
     stored = set(upgraded.execute("SELECT from_status, to_status FROM status_transitions"))
     assert stored == set(store.TRANSITIONS)
     upgraded.close()
+
+
+def test_a_version_2_database_with_actions_gains_enquiries_and_sync_runs(db_path: Path) -> None:
+    database_at_version(db_path, 2)
+    envelope = lead_envelope()
+    v2 = sqlite3.connect(db_path, isolation_level=None)
+    tables_before = {r[0] for r in v2.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    v2.close()
+    assert "enquiries" not in tables_before and "sync_runs" not in tables_before
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "MIGRATIONS", store.MIGRATIONS[:2])
+        conn = store.connect(db_path)
+        row_id = store.insert_proposal(conn, envelope, actor="proposer", now=NOW)
+        store.grant(
+            conn,
+            row_id,
+            store.get_action(conn, row_id).payload_hash,
+            authorizer_id=REVIEWER,
+            interface="cli",
+            now=NOW,
+            ttl=TTL,
+        )
+        conn.close()
+    dump_before = _dump(db_path, ("actions", "authorizations", "action_events"))
+    upgraded = store.connect(db_path)
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 3
+    tables = {r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"enquiries", "sync_runs"} <= tables
+    assert _dump(db_path, ("actions", "authorizations", "action_events")) == dump_before
+    assert store.get_action(upgraded, row_id).status == "approved"
+    assert upgraded.execute("SELECT count(*) FROM enquiries").fetchone()[0] == 0
+    upgraded.close()
+    again = store.connect(db_path)
+    assert again.execute("PRAGMA user_version").fetchone()[0] == 3
+    again.close()
+
+
+def _dump(db_path: Path, tables: tuple[str, ...]) -> list:
+    raw = sqlite3.connect(db_path)
+    try:
+        return [raw.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables]
+    finally:
+        raw.close()
+
+
+# Nested transactions
+
+
+def _notes(conn: sqlite3.Connection) -> list[str]:
+    return [row[0] for row in conn.execute("SELECT note FROM notes ORDER BY rowid")]
+
+
+@pytest.fixture
+def notes(conn: sqlite3.Connection) -> sqlite3.Connection:
+    conn.execute("CREATE TEMP TABLE notes (note TEXT)")
+    return conn
+
+
+def test_a_nested_transaction_commits_with_the_outer_one(notes: sqlite3.Connection) -> None:
+    with store.transaction(notes):
+        notes.execute("INSERT INTO notes VALUES ('outer')")
+        with store.transaction(notes):
+            notes.execute("INSERT INTO notes VALUES ('inner')")
+        assert notes.in_transaction
+    assert not notes.in_transaction
+    assert _notes(notes) == ["outer", "inner"]
+
+
+def test_a_failed_nested_transaction_rolls_back_only_itself(notes: sqlite3.Connection) -> None:
+    with store.transaction(notes):
+        notes.execute("INSERT INTO notes VALUES ('kept')")
+        with pytest.raises(ValueError), store.transaction(notes):
+            notes.execute("INSERT INTO notes VALUES ('dropped')")
+            raise ValueError
+        notes.execute("INSERT INTO notes VALUES ('after')")
+    assert _notes(notes) == ["kept", "after"]
+
+
+def test_a_failed_outer_transaction_rolls_back_the_nested_ones(
+    notes: sqlite3.Connection,
+) -> None:
+    with pytest.raises(ValueError), store.transaction(notes):
+        with store.transaction(notes):
+            with store.transaction(notes):
+                notes.execute("INSERT INTO notes VALUES ('deep')")
+            notes.execute("INSERT INTO notes VALUES ('middle')")
+        raise ValueError
+    assert _notes(notes) == [] and not notes.in_transaction
+
+
+def test_store_operations_inside_an_outer_transaction_are_undone_with_it(
+    conn: sqlite3.Connection,
+) -> None:
+    with pytest.raises(ValueError), store.transaction(conn):
+        store.insert_proposals(conn, lead_envelope(), None, actor="proposer", now=NOW)
+        assert conn.execute("SELECT count(*) FROM actions").fetchone()[0] == 1
+        raise ValueError
+    assert conn.execute("SELECT count(*) FROM actions").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM action_events").fetchone()[0] == 0

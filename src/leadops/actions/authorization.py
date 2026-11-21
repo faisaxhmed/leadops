@@ -105,7 +105,8 @@ def load_verified_action(
     return action, envelope
 
 
-def _check_presented(action: ActionRow, presented_hash: str) -> None:
+def check_presented_hash(action: ActionRow, presented_hash: str) -> None:
+    """Refuse (hash_mismatch) unless presented_hash is the full stored hash: 64 lowercase hex."""
     if not _HASH.fullmatch(presented_hash) or not hmac.compare_digest(
         presented_hash, action.payload_hash
     ):
@@ -167,7 +168,7 @@ def verify_grant(
     authorizer_type_disabled.
     """
     action, _ = load_verified_action(conn, row_id)
-    _check_presented(action, presented_hash)
+    check_presented_hash(action, presented_hash)
     grant, reason = _grant_state(conn, action, now)
     if grant is None:
         raise AuthorizationError(reason, row_id)
@@ -210,7 +211,7 @@ class AuthorizationService:
         """
         now = self._clock()
         action, _ = load_verified_action(self._conn, row_id)
-        _check_presented(action, shown_hash)
+        check_presented_hash(action, shown_hash)
         if action.status == "retry_allowed" and _grant_state(self._conn, action, now)[0]:
             raise AuthorizationError("already_granted", row_id)
         try:
@@ -250,7 +251,7 @@ class AuthorizationService:
         reviewer: Reviewer,
     ) -> None:
         action, _ = load_verified_action(self._conn, row_id)
-        _check_presented(action, shown_hash)
+        check_presented_hash(action, shown_hash)
         try:
             decide(
                 self._conn,

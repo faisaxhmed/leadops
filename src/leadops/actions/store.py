@@ -265,7 +265,76 @@ INSERT OR IGNORE INTO status_transitions VALUES ('not_sent', 'retry_allowed');
 INSERT OR IGNORE INTO status_transitions VALUES ('not_sent', 'rejected');
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2)
+# Version 3 adds enquiry records and sync runs. Enquiries are linked to their proposed
+# actions by actions.enquiry_id = enquiries.gmail_id. Neither table allows deletes; at
+# most one sync run can be running at any time (enforced by the partial unique index,
+# so also across processes). No email body is stored.
+_SCHEMA_V3 = """
+CREATE TABLE sync_runs (
+    run_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'interrupted')),
+    requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 120),
+    max_messages INTEGER NOT NULL CHECK (max_messages >= 1),
+    listed INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    processed INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    deferred INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    CHECK ((status = 'running') = (finished_at IS NULL))
+);
+
+CREATE UNIQUE INDEX sync_runs_one_running ON sync_runs (status) WHERE status = 'running';
+
+CREATE TRIGGER sync_runs_no_delete BEFORE DELETE ON sync_runs
+BEGIN SELECT RAISE(ABORT, 'sync runs cannot be deleted'); END;
+
+CREATE TRIGGER sync_runs_finished_once BEFORE UPDATE ON sync_runs
+WHEN OLD.status != 'running'
+BEGIN SELECT RAISE(ABORT, 'a finished sync run cannot change'); END;
+
+CREATE TABLE enquiries (
+    gmail_id TEXT PRIMARY KEY CHECK (length(gmail_id) BETWEEN 1 AND 64),
+    thread_id TEXT,
+    sender TEXT CHECK (length(sender) <= 320),
+    subject TEXT CHECK (length(subject) <= 300),
+    received_at TEXT,
+    processing_status TEXT NOT NULL CHECK (processing_status IN ('processed', 'failed')),
+    attempts INTEGER NOT NULL CHECK (attempts >= 1),
+    error_code TEXT,
+    extraction_status TEXT CHECK (extraction_status IN ('ok', 'blocked')),
+    block_reason TEXT,
+    contact_name TEXT,
+    company TEXT,
+    intent TEXT,
+    summary TEXT CHECK (length(summary) <= 200),
+    services TEXT NOT NULL DEFAULT '[]',
+    classification TEXT,
+    classification_reason TEXT,
+    missing TEXT NOT NULL DEFAULT '[]',
+    priority TEXT,
+    duplicate_status TEXT,
+    duplicate_reason TEXT,
+    recommendations TEXT NOT NULL DEFAULT '[]',
+    lead_skip TEXT,
+    task_skip TEXT,
+    sync_run_id INTEGER REFERENCES sync_runs (run_id),
+    first_seen_at TEXT NOT NULL,
+    processed_at TEXT NOT NULL,
+    CHECK ((processing_status = 'failed') = (error_code IS NOT NULL))
+);
+
+CREATE INDEX enquiries_received ON enquiries (received_at);
+CREATE INDEX actions_enquiry ON actions (enquiry_id);
+
+CREATE TRIGGER enquiries_no_delete BEFORE DELETE ON enquiries
+BEGIN SELECT RAISE(ABORT, 'enquiries cannot be deleted'); END;
+"""
+
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3)
 
 
 class StateConflict(Exception):
@@ -399,7 +468,22 @@ def open_consumer(path: Path) -> sqlite3.Connection:
 
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    """BEGIN IMMEDIATE takes the write lock up front, so two writers serialize."""
+    """BEGIN IMMEDIATE takes the write lock up front, so two writers serialize.
+
+    Inside an open transaction it uses a savepoint instead: its changes are released
+    into the enclosing transaction, or rolled back alone if it fails, and are committed
+    only when the outermost transaction commits.
+    """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT nested")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO nested")
+            conn.execute("RELEASE nested")
+            raise
+        conn.execute("RELEASE nested")
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield

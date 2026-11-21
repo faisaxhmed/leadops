@@ -152,6 +152,32 @@ class ApprovalSettings(BaseSettings):
     approval_ttl_hours: int = Field(24, ge=1, le=24)
 
 
+class SyncSettings(BaseSettings):
+    """Limits of one "Sync now" run, read from LEADOPS_SYNC_* variables.
+
+    sync_list_limit message IDs are listed at most, and at most sync_max_messages new
+    ones are processed (each costs Claude API calls); the rest wait for the next run.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="LEADOPS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    sync_max_messages: int = Field(10, ge=1, le=25)
+    sync_list_limit: int = Field(50, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _max_within_list(self) -> "SyncSettings":
+        if self.sync_max_messages > self.sync_list_limit:
+            raise ValueError("sync_max_messages must not exceed sync_list_limit")
+        return self
+
+
 class StoreSettings(BaseSettings):
     """Location of the action database, read from LEADOPS_DB_PATH."""
 
