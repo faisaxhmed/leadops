@@ -466,7 +466,7 @@ def test_grant_is_refused_while_executing(conn: sqlite3.Connection) -> None:
         )
 
 
-# Expiration (G27)
+# Expiration
 
 
 def test_claim_is_refused_at_and_after_expiry(conn: sqlite3.Connection) -> None:
@@ -509,7 +509,7 @@ def test_retry_after_expiry_needs_a_fresh_grant_of_the_same_hash(
     assert store.claim(conn, row_id, now=later).attempt == 2
 
 
-# Claims (G14, G15)
+# Claims
 
 
 def test_claim_records_an_execution_without_the_token(conn: sqlite3.Connection) -> None:
@@ -590,7 +590,7 @@ def test_dependent_task_waits_for_its_lead(conn: sqlite3.Connection) -> None:
     assert store.claim(conn, task, now=NOW).attempt == 1
 
 
-# Consumption (D28, G29)
+# Consumption
 
 
 def test_consume_succeeds_once_and_replays_are_refused(

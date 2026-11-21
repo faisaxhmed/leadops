@@ -439,7 +439,7 @@ def test_revoke_needs_the_shown_hash(
     assert store.get_action(conn, row_id).status == "approved"
 
 
-# Expiry (G27)
+# Expiry
 
 
 def test_grant_expires_after_the_ttl(

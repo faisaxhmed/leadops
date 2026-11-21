@@ -4,7 +4,7 @@ Every execution and retry is started by a named person (the claim records them a
 actor); nothing here runs on its own, approves anything or retries automatically.
 
 execute(row_id, requested_by):
-1. Claim the action atomically (G14). The claim needs a valid human grant, attempts
+1. Claim the action atomically (one winner). The claim needs a valid human grant, attempts
    left and, for a task, a succeeded Lead action.
 2. Call the server's write tool with the execution ID, claim token and payload hash.
 3. Settle the action from the execution row the server wrote, not from the tool's
@@ -16,7 +16,7 @@ execute(row_id, requested_by):
 
 Action statuses after an attempt:
 - succeeded: the record exists.
-- failed: Salesforce rejected the create; nothing was written (G17: never retried
+- failed: Salesforce rejected the create; nothing was written (never retried
   automatically). DUPLICATE_VALUE and key_exists failures are reconciled.
 - not_sent: consumed, but the gate sent nothing because it could not finish its
   checks. A person may allow a retry or abandon it.
@@ -32,7 +32,7 @@ A failed lookup changes nothing and is never read as absence.
 
 allow_retry(row_id, decided_by) moves not_sent, or a failure Salesforce reports as
 temporary, to retry_allowed. The retry itself is another execute() by a person, with
-a valid grant and at most three attempts in total (G15).
+a valid grant and at most three attempts in total.
 
 A Lead that succeeded is never rolled back when its Task fails; they are separate
 actions with separate outcomes.
@@ -66,7 +66,7 @@ REVIEW_CODES = frozenset({"crm_changed", "target_missing", "target_ambiguous", "
 # Failures that say a record with the action's key may already exist.
 KEY_CONFLICT_CODES = frozenset({"DUPLICATE_VALUE", "key_exists"})
 # Salesforce failures that are temporary; a person may allow a retry. Validation and
-# duplicate-rule failures are permanent (G17).
+# duplicate-rule failures are permanent and never retried.
 RETRYABLE_FAILURES = frozenset({"REQUEST_LIMIT_EXCEEDED", "UNABLE_TO_LOCK_ROW"})
 
 DEFAULT_STALE_AFTER = timedelta(minutes=5)
@@ -210,7 +210,7 @@ class Executor:
     # Reconciliation
 
     async def reconcile(self, row_id: int) -> Report:
-        """Compare Salesforce with an uncertain or key-conflicting action (G15)."""
+        """Compare Salesforce with an uncertain or key-conflicting action, before any retry."""
         action = store.get_action(self._conn, row_id)
         if not (
             action.status == "outcome_unknown"

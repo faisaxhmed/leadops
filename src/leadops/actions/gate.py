@@ -9,9 +9,9 @@ Every write tool call goes through Gate.execute, in this order:
    not assumed from envelope validation); and the Salesforce key field is a unique
    External ID. Any failure returns status "refused" and consumes nothing.
 2. Consume the execution with one compare-and-set on the restricted connection
-   (D28). Only one call per attempt can pass; every other call is refused.
+   before any external call. Only one call per attempt can pass; every other call is refused.
 3. Revalidate CRM state as close to the write as possible: no record already holds
-   the key; for a Lead, the recorded searches still find nothing (G16); for a Task,
+   the key; for a Lead, the recorded searches still find nothing; for a Task,
    the target resolves to exactly one record and the recorded searches still find
    exactly the expected records. A failed check returns "not_sent".
 4. Create the record from the stored, authorized envelope only. The tool receives
@@ -45,6 +45,7 @@ from leadops.actions.envelope import (
     lead_key,
     task_key,
 )
+from leadops.email_address import InvalidEmailError, parse_email
 from leadops.integrations.salesforce_adapter import (
     KeyFieldStatus,
     SalesforceWriteFailed,
@@ -363,7 +364,7 @@ class Gate:
         return ExecutionResult(status=status, code=code, record_id=record_id)
 
     def reconcile(self, action_row: int, presented_hash: str) -> ReconcileResult:
-        """Read-only check of what Salesforce holds under the action's key (G15).
+        """Read-only check of what Salesforce holds under the action's key, before any retry.
 
         absent: no record; match: one record equal to the approved payload; differs:
         one record that is not; multiple: more than one. Never writes and consumes
@@ -398,7 +399,8 @@ def compare_with_salesforce(crm: CrmWriter, envelope: LeadAction | TaskAction) -
     """What Salesforce holds under an envelope's key, compared with the approved fields.
 
     Read-only: absent, multiple, match (one record whose fields all equal the approved
-    ones) or differs. Lookup failures raise; they are never reported as absent.
+    ones, see field_matches) or differs. Lookup failures raise; they are never reported
+    as absent.
     """
     records = crm.find_by_key(SOBJECTS[envelope.kind], envelope.target.key)
     if not records:
@@ -410,10 +412,38 @@ def compare_with_salesforce(crm: CrmWriter, envelope: LeadAction | TaskAction) -
         expected = expected_fields(crm, envelope)
     except _NotSent as not_sent:
         return ReconcileResult(status="differs", code=not_sent.code, record_id=record["Id"])
-    same = all(record.get(name) == value for name, value in expected.items())
+    same = all(field_matches(name, value, record.get(name)) for name, value in expected.items())
     if isinstance(envelope, LeadAction) and envelope.payload.first_name is None:
         same = same and record.get("FirstName") is None
     return ReconcileResult(status="match" if same else "differs", record_id=record["Id"])
+
+
+def field_matches(name: str, approved: str, stored: Any) -> bool:
+    """Whether a stored Salesforce value equals the approved one.
+
+    Every field is compared exactly, except Email: Salesforce stores an internationalized
+    domain in its IDNA ASCII form (xn--...), so Email is compared as an address (see
+    emails_equivalent).
+    """
+    if name == "Email":
+        return emails_equivalent(approved, stored)
+    return stored == approved
+
+
+def emails_equivalent(approved: str, stored: Any) -> bool:
+    """Whether two values are the same email address.
+
+    Compared by address identity: the local part exactly (after NFC, letter case kept),
+    the domain in IDNA ASCII form, so a Unicode domain equals its xn-- form and domain
+    letter case does not matter. A value that is not a plain, valid address on either
+    side (including surrounding whitespace) is never equivalent.
+    """
+    if not isinstance(approved, str) or not isinstance(stored, str):
+        return False
+    try:
+        return parse_email(approved).identity == parse_email(stored).identity
+    except InvalidEmailError:
+        return False
 
 
 def expected_fields(crm: CrmWriter, envelope: LeadAction | TaskAction) -> dict[str, str]:

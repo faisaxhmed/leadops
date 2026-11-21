@@ -274,7 +274,7 @@ class SalesforceAdapter:
         """Insert one new Lead or Task and return its record ID.
 
         fields must contain the object's idempotency key and only allowed fields.
-        allow_duplicate_save is sent in the duplicate rule header for Leads (D15).
+        allow_duplicate_save is sent in the duplicate rule header for Leads.
         Raises SalesforceWriteFailed when nothing was written and
         SalesforceWriteUncertain when the outcome is unknown.
         """

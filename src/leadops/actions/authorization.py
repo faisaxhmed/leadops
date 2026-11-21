@@ -30,7 +30,7 @@ from leadops.actions.envelope import LeadAction, TaskAction, parse_canonical
 from leadops.actions.store import ENABLED_AUTHORIZER_TYPES, ActionRow, Interface, StateConflict
 from leadops.config import ApprovalSettings
 
-# G27: the longest an authorization may stay valid.
+# The longest an authorization may stay valid; the configured TTL can only shorten it.
 MAX_APPROVAL_TTL = timedelta(hours=24)
 
 # Reviewer IDs appear in audit records, so they are short account names, never email
@@ -206,7 +206,7 @@ class AuthorizationService:
         """Authorize the version whose hash the reviewer was shown.
 
         Allowed for proposed and expired actions, and for retry_allowed actions without
-        a valid grant (a fresh grant after expiry, G27).
+        a valid grant (a fresh grant after expiry).
         """
         now = self._clock()
         action, _ = load_verified_action(self._conn, row_id)

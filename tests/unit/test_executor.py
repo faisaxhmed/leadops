@@ -441,6 +441,20 @@ def test_a_matching_record_completes_the_action(
     assert len(sf.posts) == 1
 
 
+def test_an_internationalized_domain_stored_in_ascii_form_completes_the_action(
+    conn: sqlite3.Connection, executor: Executor, sf: FakeSalesforce
+) -> None:
+    envelope = lead_envelope(email="oystein.laerum@blåbærlia-regnskap.example")
+    sf.create_effects.append("store_then_timeout")
+    row_id = approved(conn, envelope)
+    assert execute(executor, row_id).status == "outcome_unknown"
+    sf.records["Lead"][0]["Email"] = "oystein.laerum@xn--blbrlia-regnskap-eobt.example"
+    report = reconcile(executor, row_id)
+    assert (report.status, report.record_id) == ("succeeded", sf.records["Lead"][0]["Id"])
+    assert status(conn, row_id) == "succeeded"
+    assert len(sf.posts) == 1
+
+
 @pytest.mark.parametrize(
     ("change", "code"),
     [

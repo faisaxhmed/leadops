@@ -380,7 +380,7 @@ def test_write_errors_are_salesforce_api_errors() -> None:
     assert not issubclass(SalesforceWriteFailed, SalesforceWriteUncertain)
 
 
-# Key-field uniqueness gate (OI-21)
+# Key-field uniqueness gate
 
 
 @pytest.mark.parametrize(
@@ -487,7 +487,7 @@ def test_find_by_key_only_for_written_objects(adapter: SalesforceAdapter, org: F
     assert org.requests == []
 
 
-# No update or delete capability (G2, G30)
+# No update or delete capability
 
 
 def test_adapter_has_no_update_upsert_or_delete_operation() -> None:

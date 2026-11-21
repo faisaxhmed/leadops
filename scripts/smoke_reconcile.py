@@ -7,9 +7,11 @@ For each action row given (default 1 and 2) in the local action database:
   exactly one record under the action's key, with the recorded ID, and reports match;
 - a Task that depends on a Lead action points to that Lead's record (WhoId).
 
-For every field it also reports whether Salesforce holds the approved value exactly,
-a value that differs only by letter case or surrounding whitespace (a normalization),
-or a different value. Values are printed only with --show-values.
+For every field it also reports whether Salesforce holds the approved value exactly
+(equal), the same email address in another form, such as a Unicode domain stored in
+its xn-- form (equivalent; accepted by the production comparison), a value that
+differs only by letter case or surrounding whitespace (normalized; not accepted), or
+a different value. Values are printed only with --show-values.
 
 The database is opened read-only, and the Salesforce client is wrapped so that only
 SOQL queries can be sent. Nothing is written anywhere.
@@ -24,11 +26,17 @@ from typing import Any, TextIO
 from leadops.actions import store
 from leadops.actions.authorization import AuthorizationError, load_verified_action
 from leadops.actions.envelope import LeadAction
-from leadops.actions.gate import SOBJECTS, compare_with_salesforce, expected_fields
+from leadops.actions.gate import (
+    SOBJECTS,
+    compare_with_salesforce,
+    expected_fields,
+    field_matches,
+)
 
 from live_opt_in import NOT_CONFIRMED_EXIT_CODE, live_run_confirmed
 
 DEFAULT_ROWS = (1, 2)
+ACCEPTED = ("equal", "equivalent")
 
 
 class ReadOnlyCrm:
@@ -44,9 +52,11 @@ class ReadOnlyCrm:
         return self._adapter.find_by_key(sobject, key)
 
 
-def classify(expected: str | None, actual: Any) -> str:
+def classify(name: str, expected: str | None, actual: Any) -> str:
     if actual == expected:
         return "equal"
+    if expected is not None and field_matches(name, expected, actual):
+        return "equivalent"
     if (
         isinstance(expected, str)
         and isinstance(actual, str)
@@ -89,12 +99,12 @@ def check_action(
         if isinstance(envelope, LeadAction) and envelope.payload.first_name is None:
             expected = {**expected, "FirstName": None}  # type: ignore[dict-item]
         for name, value in expected.items():
-            outcome = classify(value, record.get(name))
+            outcome = classify(name, value, record.get(name))
             line = f"  {name}: {outcome}"
             if show_values and outcome != "equal":
                 line += f" (approved {value!r}, Salesforce {record.get(name)!r})"
             print(line, file=out)
-            ok = ok and outcome == "equal"
+            ok = ok and outcome in ACCEPTED
 
     if action.depends_on is not None:
         lead = store.get_action(conn, action.depends_on)

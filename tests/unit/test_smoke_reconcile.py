@@ -115,6 +115,81 @@ def test_a_case_only_difference_is_reported_as_normalization(smoke: Any, setup: 
     assert "approved 'kari@fjordbakeri.no', Salesforce 'KARI@fjordbakeri.no'" in shown
 
 
+IDN_EMAIL = "oystein.laerum@blåbærlia-regnskap.example"
+IDN_EMAIL_ASCII = "oystein.laerum@xn--blbrlia-regnskap-eobt.example"
+
+
+@pytest.fixture
+def idn_setup(tmp_path: Path) -> Iterator[tuple[Path, FakeSalesforce]]:
+    path = tmp_path / "leadops.db"
+    conn = store.connect(path)
+    lead = lead_envelope(email=IDN_EMAIL)
+    task = task_envelope()
+    lead_row = executed(conn, lead, LEAD_ID, None)
+    executed(conn, task, TASK_ID, lead_row)
+    conn.close()
+    sf = FakeSalesforce()
+    sf.records["Lead"].append({"Id": LEAD_ID, **lead_fields(lead), "Email": IDN_EMAIL_ASCII})
+    sf.records["Task"].append({"Id": TASK_ID, **task_fields(task, LEAD_ID)})
+    yield path, sf
+
+
+def test_an_ascii_form_domain_is_reported_as_equivalent_and_passes(
+    smoke: Any, idn_setup: Any
+) -> None:
+    path, sf = idn_setup
+    code, out = check(smoke, path, sf)
+    assert code == 0
+    assert out.count("production comparison: match") == 2
+    assert "Email: equivalent" in out
+    assert "LastName: equal" in out and "Company: equal" in out
+    assert "xn--" not in out and "laerum" not in out
+    assert "2 of 2 actions match Salesforce" in out
+    _, shown = check(smoke, path, sf, 1, show=True)
+    assert f"approved {IDN_EMAIL!r}, Salesforce {IDN_EMAIL_ASCII!r}" in shown
+
+
+def test_an_equivalent_email_does_not_hide_another_difference(smoke: Any, idn_setup: Any) -> None:
+    path, sf = idn_setup
+    sf.records["Lead"][0]["Company"] = "Somebody Else"
+    code, out = check(smoke, path, sf, 1)
+    assert code == 1
+    assert "production comparison: differs" in out
+    assert "Email: equivalent" in out and "Company: different" in out
+
+
+@pytest.mark.parametrize(
+    ("stored", "outcome"),
+    [
+        ("Oystein.laerum@xn--blbrlia-regnskap-eobt.example", "different"),
+        ("oystein.laerum@blabaerlia-regnskap.example", "different"),
+        (f" {IDN_EMAIL} ", "normalized"),
+        ("not an address", "different"),
+        (None, "different"),
+    ],
+)
+def test_an_email_that_is_not_the_same_address_fails(
+    smoke: Any, idn_setup: Any, stored: Any, outcome: str
+) -> None:
+    path, sf = idn_setup
+    sf.records["Lead"][0]["Email"] = stored
+    code, out = check(smoke, path, sf, 1)
+    assert code == 1
+    assert "production comparison: differs" in out
+    assert f"Email: {outcome}" in out
+
+
+def test_classify_separates_equal_equivalent_normalized_and_different(smoke: Any) -> None:
+    assert smoke.classify("Email", IDN_EMAIL, IDN_EMAIL) == "equal"
+    assert smoke.classify("Email", IDN_EMAIL, IDN_EMAIL_ASCII) == "equivalent"
+    assert smoke.classify("Email", "kari@fjordbakeri.no", "KARI@fjordbakeri.no") == "normalized"
+    assert smoke.classify("Email", IDN_EMAIL, "kari@fjordbakeri.no") == "different"
+    assert smoke.classify("Company", IDN_EMAIL, IDN_EMAIL_ASCII) == "different"
+    assert smoke.classify("Company", "Fjord Bakeri", "fjord bakeri") == "normalized"
+    assert smoke.classify("FirstName", None, None) == "equal"
+    assert smoke.classify("FirstName", None, "Kari") == "different"
+
+
 def test_a_different_value_is_reported(smoke: Any, setup: Any) -> None:
     path, sf = setup
     sf.records["Lead"][0]["Company"] = "Somebody Else"

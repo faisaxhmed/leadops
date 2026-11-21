@@ -696,6 +696,148 @@ def test_reconcile_of_a_new_lead_task_compares_the_resolved_who(
     assert gate.reconcile(row_id, digest).status == "differs"
 
 
+IDN_EMAIL = "oystein.laerum@blåbærlia-regnskap.example"
+IDN_EMAIL_ASCII = "oystein.laerum@xn--blbrlia-regnskap-eobt.example"
+
+
+@pytest.mark.parametrize(
+    ("approved", "stored"),
+    [
+        (IDN_EMAIL, IDN_EMAIL_ASCII),
+        (IDN_EMAIL_ASCII, IDN_EMAIL),
+        (IDN_EMAIL, IDN_EMAIL),
+        (IDN_EMAIL, "oystein.laerum@BLÅBÆRLIA-regnskap.example"),
+        (IDN_EMAIL, "oystein.laerum@XN--BLBRLIA-REGNSKAP-EOBT.EXAMPLE"),
+        ("kari@fjordbakeri.no", "kari@FjordBakeri.NO"),
+        ("rené@fjordbakeri.no", "rené@fjordbakeri.no"),
+    ],
+)
+def test_the_same_address_in_another_form_is_equivalent(approved: str, stored: str) -> None:
+    assert gate_module.emails_equivalent(approved, stored)
+    assert gate_module.field_matches("Email", approved, stored)
+
+
+@pytest.mark.parametrize(
+    ("approved", "stored"),
+    [
+        (IDN_EMAIL, "Oystein.laerum@xn--blbrlia-regnskap-eobt.example"),
+        (IDN_EMAIL, "OYSTEIN.LAERUM@blåbærlia-regnskap.example"),
+        (IDN_EMAIL, "oystein.larum@xn--blbrlia-regnskap-eobt.example"),
+        (IDN_EMAIL, "oystein.laerum@blabaerlia-regnskap.example"),
+        (IDN_EMAIL, "oystein.laerum@xn--blbrlia-regnskap-eobt.no"),
+        (IDN_EMAIL, "oystein.laerum@xn--blbrlia-regnskap-eob.example"),
+        ("kari@fjordbakeri.no", "KARI@fjordbakeri.no"),
+    ],
+)
+def test_a_different_local_part_or_domain_is_not_equivalent(approved: str, stored: str) -> None:
+    assert not gate_module.emails_equivalent(approved, stored)
+    assert not gate_module.field_matches("Email", approved, stored)
+
+
+@pytest.mark.parametrize(
+    ("approved", "stored"),
+    [
+        (IDN_EMAIL, f" {IDN_EMAIL_ASCII}"),
+        (IDN_EMAIL, f"{IDN_EMAIL_ASCII}\n"),
+        (IDN_EMAIL, f"Øystein <{IDN_EMAIL_ASCII}>"),
+        (IDN_EMAIL, f"mailto:{IDN_EMAIL_ASCII}"),
+        (IDN_EMAIL, "oystein.laerum"),
+        (IDN_EMAIL, "oystein.laerum@"),
+        (IDN_EMAIL, "@xn--blbrlia-regnskap-eobt.example"),
+        (IDN_EMAIL, "oystein.laerum@xn--blbrlia-regnskap-eobt..example"),
+        (IDN_EMAIL, "oystein.laerum@xn--invalid-punycode-.example"),
+        (IDN_EMAIL, ""),
+        (IDN_EMAIL, None),
+        (IDN_EMAIL, 42),
+        ("not an address", "not an address"),
+        ("", ""),
+        (None, None),
+    ],
+)
+def test_a_value_that_is_not_a_valid_address_is_never_equivalent(
+    approved: Any, stored: Any
+) -> None:
+    assert not gate_module.emails_equivalent(approved, stored)
+    assert not gate_module.field_matches("Email", approved, stored)
+
+
+@pytest.mark.parametrize("name", ["Company", "LastName", "FirstName", "LeadOps_Key__c", "Subject"])
+def test_every_field_other_than_email_is_compared_exactly(name: str) -> None:
+    assert gate_module.field_matches(name, IDN_EMAIL, IDN_EMAIL)
+    assert not gate_module.field_matches(name, IDN_EMAIL, IDN_EMAIL_ASCII)
+    assert not gate_module.field_matches(name, "Blåbærlia AS", "blåbærlia as")
+    assert not gate_module.field_matches(name, "Blåbærlia AS", " Blåbærlia AS")
+    assert not gate_module.field_matches(name, "x", None)
+
+
+def idn_lead() -> LeadAction:
+    return lead_envelope(
+        first_name="Øystein",
+        last_name="Lærum",
+        company="Blåbærlia Regnskap AS",
+        email=IDN_EMAIL,
+    )
+
+
+def test_reconcile_matches_an_internationalized_domain_stored_in_ascii_form(
+    conn: sqlite3.Connection, gate: Gate, sf: FakeSalesforce
+) -> None:
+    envelope = idn_lead()
+    assert lead_fields(envelope)["Email"] == IDN_EMAIL
+    sf.create_effects.append(SalesforceWriteUncertain(None, "TIMEOUT", "x"))
+    row_id, claim, digest = claimed(conn, envelope)
+    run(gate, "crm.create_lead", claim, digest)
+    store.transition(conn, row_id, ("executing",), "outcome_unknown", actor="e", now=NOW)
+    record = {"Id": "00QjV000006F1YDUA0", **lead_fields(envelope), "Email": IDN_EMAIL_ASCII}
+    sf.records["Lead"].append(record)
+    result = gate.reconcile(row_id, digest)
+    assert (result.status, result.record_id) == ("match", "00QjV000006F1YDUA0")
+    assert len(sf.posts) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"Company": "blåbærlia regnskap as"},
+        {"LastName": "Larum"},
+        {"FirstName": "Oystein"},
+        {"LeadSource": "Web"},
+        {"Status": "Working - Contacted"},
+        {"Email": "Oystein.laerum@xn--blbrlia-regnskap-eobt.example"},
+        {"Email": "oystein.laerum@blabaerlia-regnskap.example"},
+        {"Email": f" {IDN_EMAIL_ASCII}"},
+        {"Email": "not an address"},
+        {"Email": None},
+    ],
+)
+def test_reconcile_with_an_equivalent_email_still_checks_every_other_field(
+    conn: sqlite3.Connection, gate: Gate, sf: FakeSalesforce, change: dict[str, Any]
+) -> None:
+    envelope = idn_lead()
+    sf.create_effects.append(SalesforceWriteUncertain(None, "TIMEOUT", "x"))
+    row_id, claim, digest = claimed(conn, envelope)
+    run(gate, "crm.create_lead", claim, digest)
+    store.transition(conn, row_id, ("executing",), "outcome_unknown", actor="e", now=NOW)
+    record = {"Id": "00QjV000006F1YDUA0", **lead_fields(envelope), "Email": IDN_EMAIL_ASCII}
+    sf.records["Lead"].append({**record, **change})
+    result = gate.reconcile(row_id, digest)
+    assert (result.status, result.record_id) == ("differs", "00QjV000006F1YDUA0")
+
+
+def test_reconcile_with_equivalent_emails_keeps_the_single_record_check(
+    conn: sqlite3.Connection, gate: Gate, sf: FakeSalesforce
+) -> None:
+    envelope = idn_lead()
+    sf.create_effects.append(SalesforceWriteUncertain(None, "TIMEOUT", "x"))
+    row_id, claim, digest = claimed(conn, envelope)
+    run(gate, "crm.create_lead", claim, digest)
+    store.transition(conn, row_id, ("executing",), "outcome_unknown", actor="e", now=NOW)
+    fields = lead_fields(envelope)
+    sf.records["Lead"].append({"Id": "00QjV000006F1YDUA0", **fields, "Email": IDN_EMAIL_ASCII})
+    sf.records["Lead"].append({"Id": "00QjV000006F1YEUA0", **fields})
+    assert gate.reconcile(row_id, digest).status == "multiple"
+
+
 def test_reconcile_refusals(
     db_path: Path, conn: sqlite3.Connection, gate: Gate, sf: FakeSalesforce
 ) -> None:

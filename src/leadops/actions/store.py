@@ -44,9 +44,9 @@ from leadops.actions.envelope import (
     payload_hash,
 )
 
-# G15: an action is attempted at most this many times, including voided claims.
+# An action is attempted at most this many times, including voided claims.
 MAX_ATTEMPTS = 3
-# G28: the authorizer types an execution may rely on. Changing this is a decision (D27).
+# The authorizer types an execution may rely on: human approval only.
 ENABLED_AUTHORIZER_TYPES: tuple[str, ...] = ("human",)
 
 Status = Literal[
@@ -84,7 +84,7 @@ TRANSITIONS: frozenset[tuple[str, str]] = frozenset(
         ("executing", "failed"),
         ("executing", "outcome_unknown"),
         ("executing", "needs_review"),
-        # Reconciliation by idempotency key (G15).
+        # Reconciliation by idempotency key, before any retry.
         ("outcome_unknown", "succeeded"),
         ("outcome_unknown", "retry_allowed"),
         ("outcome_unknown", "needs_review"),
@@ -356,7 +356,7 @@ def _statements(script: str) -> list[str]:
 
 
 def open_readonly(path: Path) -> sqlite3.Connection:
-    """A connection that cannot write, for verification (G13)."""
+    """A connection that cannot write, for approval verification."""
     return _configure(
         sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
     )
@@ -385,7 +385,7 @@ def _consumer_authorizer(
 
 
 def open_consumer(path: Path) -> sqlite3.Connection:
-    """The CRM server's only writable connection (D28).
+    """The CRM server's only writable connection.
 
     The database must already exist. Only reads of the action tables and updates of
     the consumption and result columns of executions are allowed.
@@ -499,7 +499,7 @@ def supersede(
 ) -> int:
     """Replace a proposed or approved version with the next version of the same action.
 
-    The new version needs a fresh authorization (G12). A version that has been
+    The new version needs a fresh authorization of its own hash. A version that has been
     claimed can never be superseded.
     """
     with transaction(conn):
@@ -651,7 +651,7 @@ def grant(
 
     The database refuses the grant if the hash is not the action's current hash. A
     proposed or expired action becomes approved; an action allowed to retry stays in
-    retry_allowed and can be claimed again while the new grant is valid (G27). A
+    retry_allowed and can be claimed again while the new grant is valid. A
     retry_allowed action that still holds a valid grant is not granted again.
     """
     if ttl <= timedelta(0):
@@ -765,7 +765,7 @@ def expire_approvals(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
 def claim(
     conn: sqlite3.Connection, row_id: int, *, now: datetime, actor: str = "executor"
 ) -> Claim:
-    """Atomically start one attempt of an approved action (G14).
+    """Atomically start one attempt of an approved action; concurrent claims have one winner.
 
     Succeeds only if the action is approved or allowed to retry, has attempts left,
     holds a valid grant and, for a task that depends on a Lead, that Lead action has
@@ -807,7 +807,7 @@ def claim(
 
 
 def consume(conn: sqlite3.Connection, execution_id: str, token: str, *, now: datetime) -> bool:
-    """Consume one claimed execution exactly once (D28, G29).
+    """Consume one claimed execution exactly once, before any external call.
 
     One UPDATE re-checks every condition that can change: the execution is neither
     consumed nor voided, the token matches, the action is executing this attempt, and
