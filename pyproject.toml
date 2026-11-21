@@ -7,14 +7,18 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=2.3.0,<3",
     "email-validator>=2.3.0,<3",
+    "fastapi>=0.165.0,<0.166",
     "google-api-python-client>=2.201.0,<3",
     "google-auth>=2.62.0,<3",
+    "google-auth-httplib2>=0.4.4,<0.5",
     "google-auth-oauthlib>=1.5.0,<2",
+    "httplib2>=0.32.1,<0.33",
     "httpx>=0.28.1,<0.29",
     "mcp>=1.30.0,<2",
     "pydantic>=2.14.2,<3",
     "pydantic-settings>=2.16.2,<3",
     "pyyaml>=6.0.3,<7",
+    "uvicorn>=0.54.0,<0.55",
 ]
 
 [dependency-groups]

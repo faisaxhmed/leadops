@@ -10,6 +10,9 @@ Read operations:
   Salesforce fields, the CRM evidence the proposal was based on, review flags, its
   dependency and the current valid approval.
 - action_history(): the append-only status history of one action.
+- overview(), enquiries(), enquiry() and activity(): what the screens show: counts by
+  status, the stored enquiry records with their proposed actions, and the most recent
+  status changes of all actions. Stored columns only, like list_actions.
 
 Decisions and execution:
 - approve(), reject(), revoke(): record a person's decision through the authorization
@@ -44,6 +47,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from leadops import enquiries as enquiry_records
+from leadops import sync
 from leadops.actions import store
 from leadops.actions.authorization import (
     AuthorizationError,
@@ -162,6 +167,42 @@ class Preparation:
 
 
 @dataclass(frozen=True)
+class EnquiryView:
+    """A stored enquiry record and every action proposed for it, oldest first."""
+
+    record: enquiry_records.EnquiryRecord
+    actions: tuple[ActionSummary, ...]
+
+
+@dataclass(frozen=True)
+class ActivityEvent:
+    """One status change of an action, with what the action is."""
+
+    event_id: int
+    row_id: int
+    kind: str
+    enquiry_id: str
+    from_status: str | None
+    to_status: str
+    actor: str
+    attempt: int
+    error_code: str | None
+    at: str
+
+
+@dataclass(frozen=True)
+class Overview:
+    """Counts by stored status. Enquiries: processed, failed with attempts left
+    (tried again by the next sync) and failed with none left."""
+
+    actions_by_status: tuple[tuple[str, int], ...]
+    enquiries_processed: int
+    enquiries_retrying: int
+    enquiries_given_up: int
+    latest_sync: sync.SyncRun | None
+
+
+@dataclass(frozen=True)
 class RetryResult:
     """allowed_now: a person moved the action to retry_allowed in this call (false when it
     was already retry_allowed after reconciliation found no record)."""
@@ -255,6 +296,50 @@ class AppService:
         ).fetchall()
         return tuple(HistoryEvent(*row) for row in rows)
 
+    def overview(self) -> Overview:
+        by_status = self._conn.execute(
+            "SELECT status, count(*) FROM actions GROUP BY status ORDER BY status"
+        ).fetchall()
+        processed, retrying, given_up = self._conn.execute(
+            """SELECT
+                   count(*) FILTER (WHERE processing_status = 'processed'),
+                   count(*) FILTER (WHERE processing_status = 'failed' AND attempts < ?),
+                   count(*) FILTER (WHERE processing_status = 'failed' AND attempts >= ?)
+               FROM enquiries""",
+            (enquiry_records.MAX_PROCESSING_ATTEMPTS, enquiry_records.MAX_PROCESSING_ATTEMPTS),
+        ).fetchone()
+        latest = sync.recent_runs(self._conn, limit=1)
+        return Overview(
+            actions_by_status=tuple((status, count) for status, count in by_status),
+            enquiries_processed=processed,
+            enquiries_retrying=retrying,
+            enquiries_given_up=given_up,
+            latest_sync=latest[0] if latest else None,
+        )
+
+    def enquiries(self, limit: int = 50) -> tuple[EnquiryView, ...]:
+        """The newest enquiry records (by received time) with their actions."""
+        records = enquiry_records.recent(self._conn, limit)
+        actions = self._actions_for([record.gmail_id for record in records])
+        return tuple(EnquiryView(record, actions.get(record.gmail_id, ())) for record in records)
+
+    def enquiry(self, gmail_id: str) -> EnquiryView:
+        record = enquiry_records.get(self._conn, gmail_id)
+        if record is None:
+            raise ServiceError("not_found")
+        return EnquiryView(record, self._actions_for([gmail_id]).get(gmail_id, ()))
+
+    def activity(self, limit: int = 100) -> tuple[ActivityEvent, ...]:
+        """The most recent status changes of all actions, newest first."""
+        rows = self._conn.execute(
+            """SELECT e.event_id, a.row_id, a.kind, a.enquiry_id, e.from_status, e.to_status,
+                      e.actor, e.attempt, e.error_code, e.at
+               FROM action_events e JOIN actions a ON a.row_id = e.action_row
+               ORDER BY e.event_id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return tuple(ActivityEvent(*row) for row in rows)
+
     def verified_action(self, row_id: int) -> store.ActionRow:
         """The stored action after the integrity check (not_found, integrity_failure)."""
         try:
@@ -346,6 +431,20 @@ class AppService:
         except AuthorizationError as exc:
             raise ServiceError(exc.code, row_id) from None
         return action
+
+    def _actions_for(self, gmail_ids: list[str]) -> dict[str, tuple[ActionSummary, ...]]:
+        if not gmail_ids:
+            return {}
+        rows = self._conn.execute(
+            f"""SELECT {_SUMMARY_COLUMNS} FROM actions
+                WHERE enquiry_id IN ({", ".join("?" for _ in gmail_ids)}) ORDER BY row_id""",
+            gmail_ids,
+        ).fetchall()
+        found: dict[str, list[ActionSummary]] = {}
+        for row in rows:
+            summary = ActionSummary(*row)
+            found.setdefault(summary.enquiry_id, []).append(summary)
+        return {gmail_id: tuple(summaries) for gmail_id, summaries in found.items()}
 
     def _summary(self, row_id: int) -> ActionSummary:
         row = self._conn.execute(

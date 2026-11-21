@@ -31,18 +31,18 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, TextIO
 
 import anyio
 
-from leadops import enquiries
+from leadops import enquiries, live
 from leadops.actions import store
 from leadops.actions.authorization import Reviewer
-from leadops.actions.executor import McpWriteTools, Report, WriteTools
+from leadops.actions.executor import Report, WriteTools
 from leadops.app_service import AppService, ServiceError, TaskWho
 from leadops.integrations.gmail_adapter import RawEmail
 from leadops.pipeline import EnquiryResult
@@ -104,51 +104,24 @@ def default_runtime() -> Runtime:
     )
 
 
-@asynccontextmanager
-async def _live_write_tools() -> AsyncIterator[WriteTools]:
-    from leadops.mcp_client import open_session
-
-    async with open_session("crm", "write") as session:
-        yield McpWriteTools(session)
-
-
-def _structured(result: Any) -> Any:
-    if result.isError or result.structuredContent is None:
-        raise CommandError("The mail server could not read the enquiry")
-    content = result.structuredContent
-    if set(content) == {"result"}:
-        return content["result"]
-    return content
+def _live_write_tools() -> AbstractAsyncContextManager[WriteTools]:
+    # The write-mode server finds the database through LEADOPS_DB_PATH (set above).
+    return live.write_tools()
 
 
 async def _live_inbox() -> list[str]:
-    from leadops.mcp_client import open_session
-
-    async with open_session("mail", "read") as mail:
-        return list(_structured(await mail.call_tool("list_new_enquiries", {})))
+    try:
+        return await live.list_enquiries()
+    except live.MailToolError as exc:
+        raise CommandError(str(exc)) from None
 
 
 async def _live_process(gmail_id: str) -> tuple[EnquiryResult, RawEmail]:
-    from leadops.business_profile import load_business_profile
-    from leadops.config import DraftingSettings, ExtractionSettings
-    from leadops.drafting import ClaudeDraftingModel
-    from leadops.extraction_model import ClaudeExtractionModel
-    from leadops.mcp_client import open_session
-    from leadops.pipeline import process_enquiry
-
-    async with open_session("mail", "read") as mail:
-        raw = RawEmail.model_validate(
-            _structured(await mail.call_tool("get_enquiry", {"message_id": gmail_id}))
-        )
-    async with open_session("crm", "read") as crm:
-        result = await process_enquiry(
-            raw,
-            extraction_model=ClaudeExtractionModel.from_settings(ExtractionSettings()),
-            drafting_model=ClaudeDraftingModel.from_settings(DraftingSettings()),
-            profile=load_business_profile(),
-            crm_session=crm,
-        )
-    return result, raw
+    processor = live.Processor.from_settings()
+    try:
+        return await processor(gmail_id)
+    except live.MailToolError as exc:
+        raise CommandError(str(exc)) from None
 
 
 # Commands
@@ -374,6 +347,10 @@ def _run(operation: Callable[..., Awaitable[Report]], *args: Any) -> Report:
         return anyio.run(operation, *args)
     except ServiceError as exc:
         raise CommandError(f"Action {args[0]}: {exc.code}") from None
+    except live.WriteSessionUnavailable:
+        raise CommandError(
+            f"Action {args[0]}: the CRM server could not be started; nothing was sent"
+        ) from None
 
 
 def _retry_refusal(row_id: int, exc: ServiceError) -> str:

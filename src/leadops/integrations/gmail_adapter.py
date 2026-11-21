@@ -10,9 +10,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+import httplib2
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
+from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build
 from pydantic import BaseModel, ConfigDict
 
@@ -32,6 +34,9 @@ _REAUTH_MESSAGE = (
     "(refresh tokens expire after 7 days while the OAuth consent screen is in Testing mode)."
 )
 _MAX_PAGE_SIZE = 500
+# Limit in seconds for each network operation of a Gmail API request (connecting,
+# sending, and each wait for response data), so a hung connection fails the request.
+HTTP_TIMEOUT_SECONDS = 30
 
 # Headers that mark automated or bulk mail. Values are kept for the two short,
 # enumerated headers; the list headers are recorded as present only, because their
@@ -205,6 +210,13 @@ def load_credentials(token_path: Path) -> Credentials:
     return credentials
 
 
+def authorized_http(
+    credentials: Credentials, timeout: float = HTTP_TIMEOUT_SECONDS
+) -> AuthorizedHttp:
+    """An HTTP client for Gmail API requests with the given network timeout."""
+    return AuthorizedHttp(credentials, http=httplib2.Http(timeout=timeout))
+
+
 class GmailAdapter:
     def __init__(self, settings: Settings, service: Any = None) -> None:
         self._token_path = settings.gmail_token_path
@@ -213,7 +225,9 @@ class GmailAdapter:
     def _get_service(self) -> Any:
         if self._service is None:
             credentials = load_credentials(self._token_path)
-            self._service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
+            self._service = build(
+                "gmail", "v1", http=authorized_http(credentials), cache_discovery=False
+            )
         return self._service
 
     @staticmethod

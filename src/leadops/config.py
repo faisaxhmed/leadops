@@ -191,3 +191,19 @@ class StoreSettings(BaseSettings):
     )
 
     db_path: Path = Path("data/leadops.db")
+
+
+class ApiSettings(BaseSettings):
+    """The web application's port, read from LEADOPS_API_PORT. The address is always
+    127.0.0.1 and is not configurable."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="LEADOPS_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    api_port: int = Field(8000, ge=1024, le=65535)

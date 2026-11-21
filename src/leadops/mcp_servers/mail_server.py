@@ -12,6 +12,7 @@ from functools import cache
 from typing import Annotated, Protocol
 
 from googleapiclient.errors import HttpError
+from httplib2 import HttpLib2Error
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +53,10 @@ def _mail_errors() -> Iterator[None]:
     except HttpError as exc:
         logger.warning("Gmail request failed (HTTP %s)", exc.status_code)
         raise ToolError(f"Gmail request failed (HTTP {exc.status_code})") from None
+    except (TimeoutError, OSError, HttpLib2Error) as exc:
+        # A timeout or a connection that could not be made or broke off; no response.
+        logger.warning("Gmail request failed (%s)", type(exc).__name__)
+        raise ToolError("Gmail could not be reached") from None
 
 
 def _check_message_id(message_id: str) -> None:
