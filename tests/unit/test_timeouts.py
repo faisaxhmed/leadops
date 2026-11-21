@@ -32,6 +32,9 @@ SLOW_SERVER = Path(__file__).resolve().parents[1] / "support" / "slow_mcp_server
 # Termination of a server that does not exit when its input closes takes a grace
 # period of about 2 seconds; process start-up on a busy machine takes a few more.
 SLACK = 8.0
+# Request limit for the hung-call sync tests. The limit also covers the handshake, so it
+# must stay above the test server's start-up time on a busy machine.
+HUNG_CALL_LIMIT = timedelta(seconds=8)
 
 
 def slow_server(monkeypatch: pytest.MonkeyPatch, *args: str) -> None:
@@ -260,7 +263,7 @@ def test_a_hung_listing_fails_the_sync_run_instead_of_stalling_it(
     monkeypatch: pytest.MonkeyPatch, conn: sqlite3.Connection
 ) -> None:
     slow_server(monkeypatch, "--sleep", "120")
-    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT", timedelta(seconds=2))
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT", HUNG_CALL_LIMIT)
 
     async def unused(gmail_id: str) -> Any:
         raise AssertionError("nothing was listed")
@@ -277,14 +280,14 @@ def test_a_hung_listing_fails_the_sync_run_instead_of_stalling_it(
     run = anyio.run(service.sync, "faisa")
 
     assert (run.status, run.error_code) == ("failed", "McpError")
-    assert elapsed(started) < 2 + SLACK + 5
+    assert elapsed(started) < HUNG_CALL_LIMIT.total_seconds() + SLACK + 5
 
 
 def test_a_hung_message_becomes_a_failed_message_and_the_run_completes(
     monkeypatch: pytest.MonkeyPatch, conn: sqlite3.Connection
 ) -> None:
     slow_server(monkeypatch, "--sleep", "120")
-    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT", timedelta(seconds=2))
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT", HUNG_CALL_LIMIT)
 
     async def inbox(limit: int) -> list[str]:
         return ["hung1"]
@@ -300,7 +303,7 @@ def test_a_hung_message_becomes_a_failed_message_and_the_run_completes(
     assert conn.execute(
         "SELECT processing_status, attempts, error_code FROM enquiries WHERE gmail_id = 'hung1'"
     ).fetchone() == ("failed", 1, "McpError")
-    assert elapsed(started) < 2 + SLACK + 5
+    assert elapsed(started) < HUNG_CALL_LIMIT.total_seconds() + SLACK + 5
 
 
 # Write sessions

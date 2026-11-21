@@ -11,8 +11,31 @@ Read operations:
   dependency and the current valid approval.
 - action_history(): the append-only status history of one action.
 - overview(), enquiries(), enquiry() and activity(): what the screens show: counts by
-  status, the stored enquiry records with their proposed actions, and the most recent
-  status changes of all actions. Stored columns only, like list_actions.
+  status and by stage, the stored enquiry records with their proposed actions and
+  stage, and the most recent status changes (of all actions or of one enquiry's).
+  Stored columns only, like list_actions.
+
+Enquiry stages (enquiry_stage): where an enquiry stands for the person, from its stored
+record and the statuses of its actions (superseded versions ignored). Checked in this
+order; the first that applies wins:
+1. needs_attention: processing failed (processing_retrying while attempts are left,
+   otherwise processing_failed).
+2. needs_attention: an action needs a person outside the normal flow, most urgent
+   first: check_salesforce (outcome unknown, or Salesforce reported the key as taken),
+   review_in_salesforce (needs_review), not_added (a Salesforce failure that will not
+   be retried), retry_possible (not sent, or a temporary Salesforce failure with
+   attempts left), adding_in_progress (executing).
+3. to_decide: the first open action in row order (a Lead before its Task): approve
+   (proposed), approve_again (expired), add_to_salesforce (approved), try_again
+   (retry_allowed).
+4. done: every action succeeded or was rejected. resolution is added (all succeeded),
+   partly_added (some succeeded, some rejected) or declined (none succeeded: nothing
+   was added to Salesforce).
+5. No action was proposed: done with resolution not_a_lead or existing_customer, or
+   needs_attention with read_manually (extraction blocked), clarify_with_customer,
+   manual_review, check_possible_match or crm_check_incomplete. Anything else without
+   proposals is needs_attention with manual_review, never done.
+row_id names the action the next step concerns, when there is one.
 
 Decisions and execution:
 - approve(), reject(), revoke(): record a person's decision through the authorization
@@ -59,7 +82,13 @@ from leadops.actions.authorization import (
     load_verified_action,
 )
 from leadops.actions.envelope import LeadAction, LeadRef, RecordRef
-from leadops.actions.executor import Executor, Report, WriteTools
+from leadops.actions.executor import (
+    KEY_CONFLICT_CODES,
+    RETRYABLE_FAILURES,
+    Executor,
+    Report,
+    WriteTools,
+)
 from leadops.actions.gate import lead_fields
 
 # Opens a write-mode CRM session for one execution or reconciliation.
@@ -104,6 +133,8 @@ class ActionSummary:
     payload_hash: str
     error_code: str | None
     external_id: str | None
+    created_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True)
@@ -166,12 +197,116 @@ class Preparation:
     recovered: tuple[Report, ...]
 
 
+Stage = Literal["to_decide", "needs_attention", "done"]
+STAGES: tuple[Stage, ...] = ("to_decide", "needs_attention", "done")
+
+
+@dataclass(frozen=True)
+class EnquiryStage:
+    """Where an enquiry stands (see the module docstring). next_step is set unless the
+    stage is done; resolution is set only when it is done."""
+
+    stage: Stage
+    next_step: str | None
+    row_id: int | None = None
+    resolution: str | None = None
+
+
 @dataclass(frozen=True)
 class EnquiryView:
-    """A stored enquiry record and every action proposed for it, oldest first."""
+    """A stored enquiry record, every action proposed for it (oldest first) and its stage."""
 
     record: enquiry_records.EnquiryRecord
     actions: tuple[ActionSummary, ...]
+    stage: EnquiryStage
+
+
+# Action problems in order of urgency (rule 2 of the stage rules).
+_ATTENTION_ORDER = (
+    "check_salesforce",
+    "review_in_salesforce",
+    "not_added",
+    "retry_possible",
+    "adding_in_progress",
+)
+_TO_DECIDE = {
+    "proposed": "approve",
+    "expired": "approve_again",
+    "approved": "add_to_salesforce",
+    "retry_allowed": "try_again",
+}
+_NO_PROPOSAL_ATTENTION = {
+    "needs_clarification": "clarify_with_customer",
+    "manual_review": "manual_review",
+}
+_POSSIBLE_MATCH = frozenset({"possible_match", "ambiguous"})
+_LOOKUP_INCOMPLETE = frozenset({"lookup_failed", "incomplete_search"})
+
+
+def _attention(action: ActionSummary) -> str | None:
+    status, code = action.status, action.error_code
+    if status == "outcome_unknown" or (status == "failed" and code in KEY_CONFLICT_CODES):
+        return "check_salesforce"
+    if status == "needs_review":
+        return "review_in_salesforce"
+    if status == "not_sent" or (
+        status == "failed" and code in RETRYABLE_FAILURES and action.attempts < store.MAX_ATTEMPTS
+    ):
+        return "retry_possible"
+    if status == "failed":
+        return "not_added"
+    if status == "executing":
+        return "adding_in_progress"
+    return None
+
+
+def enquiry_stage(
+    record: enquiry_records.EnquiryRecord, actions: tuple[ActionSummary, ...]
+) -> EnquiryStage:
+    """The stage of an enquiry; the rules are in the module docstring."""
+    if record.processing_status == "failed":
+        retrying = record.attempts < enquiry_records.MAX_PROCESSING_ATTEMPTS
+        return EnquiryStage(
+            "needs_attention", "processing_retrying" if retrying else "processing_failed"
+        )
+    current = [action for action in actions if action.status != "superseded"]
+    problems = []
+    for action in current:
+        step = _attention(action)
+        if step is not None:
+            problems.append((_ATTENTION_ORDER.index(step), action.row_id, step))
+    if problems:
+        _, row_id, step = min(problems)
+        return EnquiryStage("needs_attention", step, row_id)
+    for action in current:
+        if action.status in _TO_DECIDE:
+            return EnquiryStage("to_decide", _TO_DECIDE[action.status], action.row_id)
+    if current:
+        succeeded = sum(action.status == "succeeded" for action in current)
+        if succeeded == len(current):
+            resolution = "added"
+        elif succeeded:
+            resolution = "partly_added"
+        else:
+            resolution = "declined"
+        return EnquiryStage("done", None, resolution=resolution)
+    return _without_proposals(record)
+
+
+def _without_proposals(record: enquiry_records.EnquiryRecord) -> EnquiryStage:
+    if record.extraction_status != "ok":
+        return EnquiryStage("needs_attention", "read_manually")
+    if record.classification in _NO_PROPOSAL_ATTENTION:
+        return EnquiryStage("needs_attention", _NO_PROPOSAL_ATTENTION[record.classification])
+    if record.classification == "not_a_lead":
+        return EnquiryStage("done", None, resolution="not_a_lead")
+    if record.duplicate_status in _POSSIBLE_MATCH:
+        return EnquiryStage("needs_attention", "check_possible_match")
+    if record.duplicate_status == "exact_match":
+        return EnquiryStage("done", None, resolution="existing_customer")
+    if record.duplicate_status is None or record.duplicate_status in _LOOKUP_INCOMPLETE:
+        return EnquiryStage("needs_attention", "crm_check_incomplete")
+    return EnquiryStage("needs_attention", "manual_review")
 
 
 @dataclass(frozen=True)
@@ -199,6 +334,7 @@ class Overview:
     enquiries_processed: int
     enquiries_retrying: int
     enquiries_given_up: int
+    enquiries_by_stage: tuple[tuple[Stage, int], ...]
     latest_sync: sync.SyncRun | None
 
 
@@ -217,7 +353,7 @@ _ALLOW_RETRY_FROM = ("not_sent", "failed")
 
 
 _SUMMARY_COLUMNS = """row_id, kind, version, status, attempts, depends_on, enquiry_id,
-                      payload_hash, error_code, external_id"""
+                      payload_hash, error_code, external_id, created_at, updated_at"""
 
 
 class AppService:
@@ -309,34 +445,43 @@ class AppService:
             (enquiry_records.MAX_PROCESSING_ATTEMPTS, enquiry_records.MAX_PROCESSING_ATTEMPTS),
         ).fetchone()
         latest = sync.recent_runs(self._conn, limit=1)
+        # A negative LIMIT is no limit in SQLite: every stored enquiry is counted.
+        stages = [view.stage.stage for view in self._views(enquiry_records.recent(self._conn, -1))]
         return Overview(
             actions_by_status=tuple((status, count) for status, count in by_status),
             enquiries_processed=processed,
             enquiries_retrying=retrying,
             enquiries_given_up=given_up,
+            enquiries_by_stage=tuple((stage, stages.count(stage)) for stage in STAGES),
             latest_sync=latest[0] if latest else None,
         )
 
     def enquiries(self, limit: int = 50) -> tuple[EnquiryView, ...]:
         """The newest enquiry records (by received time) with their actions."""
-        records = enquiry_records.recent(self._conn, limit)
-        actions = self._actions_for([record.gmail_id for record in records])
-        return tuple(EnquiryView(record, actions.get(record.gmail_id, ())) for record in records)
+        return self._views(enquiry_records.recent(self._conn, limit))
 
     def enquiry(self, gmail_id: str) -> EnquiryView:
         record = enquiry_records.get(self._conn, gmail_id)
         if record is None:
             raise ServiceError("not_found")
-        return EnquiryView(record, self._actions_for([gmail_id]).get(gmail_id, ()))
+        return self._views((record,))[0]
 
-    def activity(self, limit: int = 100) -> tuple[ActivityEvent, ...]:
-        """The most recent status changes of all actions, newest first."""
+    def activity(
+        self, limit: int = 100, *, enquiry_id: str | None = None
+    ) -> tuple[ActivityEvent, ...]:
+        """The most recent status changes, newest first: of all actions, or of the actions
+        of one stored enquiry (not_found if there is no record for it)."""
+        where, parameters = "", (limit,)
+        if enquiry_id is not None:
+            if enquiry_records.get(self._conn, enquiry_id) is None:
+                raise ServiceError("not_found")
+            where, parameters = "WHERE a.enquiry_id = ?", (enquiry_id, limit)
         rows = self._conn.execute(
-            """SELECT e.event_id, a.row_id, a.kind, a.enquiry_id, e.from_status, e.to_status,
-                      e.actor, e.attempt, e.error_code, e.at
-               FROM action_events e JOIN actions a ON a.row_id = e.action_row
-               ORDER BY e.event_id DESC LIMIT ?""",
-            (limit,),
+            f"""SELECT e.event_id, a.row_id, a.kind, a.enquiry_id, e.from_status, e.to_status,
+                       e.actor, e.attempt, e.error_code, e.at
+                FROM action_events e JOIN actions a ON a.row_id = e.action_row
+                {where} ORDER BY e.event_id DESC LIMIT ?""",
+            parameters,
         ).fetchall()
         return tuple(ActivityEvent(*row) for row in rows)
 
@@ -431,6 +576,14 @@ class AppService:
         except AuthorizationError as exc:
             raise ServiceError(exc.code, row_id) from None
         return action
+
+    def _views(self, records: tuple[enquiry_records.EnquiryRecord, ...]) -> tuple[EnquiryView, ...]:
+        actions = self._actions_for([record.gmail_id for record in records])
+        views = []
+        for record in records:
+            found = actions.get(record.gmail_id, ())
+            views.append(EnquiryView(record, found, enquiry_stage(record, found)))
+        return tuple(views)
 
     def _actions_for(self, gmail_ids: list[str]) -> dict[str, tuple[ActionSummary, ...]]:
         if not gmail_ids:

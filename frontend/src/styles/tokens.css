@@ -1,0 +1,34 @@
+/* LeadOps design tokens (Warm Precision). Colour roles:
+   amber = the one main action (and the high-priority dot); sage = completed only;
+   mist blue = neutral information. Coloured text always uses the dark shade. */
+:root {
+  --ink: #152638;
+  --oat: #e9e5d8;
+  --paper: #f6f4ee;
+  --amber: #f18d46;
+  --muted: #5b6573;
+  --muted-on-ink: #8f9aa8;
+  --body-on-ink: #c9cdd3;
+  --hairline: #d6d1c2;
+  --mist: #3f5a74;
+
+  --high-bg: #fce3cf;
+  --high-text: #7e360b;
+  --high-dot: #f18d46;
+  --medium-bg: #e1e8ee;
+  --medium-text: #2c4660;
+  --medium-dot: #7f97ad;
+  --low-bg: #e4e1d7;
+  --low-text: #4a5361;
+  --low-dot: #9aa1aa;
+
+  /* Needs attention only (Enquiries tab count). */
+  --alert-dot: #d54c34;
+  --alert-text: #9a2f1e;
+
+  --sage-dot: #6f9a7e;
+  --sage-text: #3d6a4e;
+
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-body: "Hanken Grotesk", system-ui, sans-serif;
+}

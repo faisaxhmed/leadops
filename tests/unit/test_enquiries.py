@@ -279,3 +279,46 @@ def test_the_crm_server_connection_cannot_read_enquiries_or_sync_runs(
                 consumer.execute(f"SELECT * FROM {table}").fetchall()
     finally:
         consumer.close()
+
+
+def test_the_reason_for_the_priority_is_kept_with_the_record(conn: sqlite3.Connection) -> None:
+    for gmail_id, timeline in (("calm1", "Start next week"), ("urgent1", "We need it urgently")):
+        raw = raw_for(gmail_id)
+        result = processed(raw=raw, timeline=timeline)
+        enquiries.process_and_record(conn, result, raw, now=NOW)
+        stored = enquiries.get(conn, gmail_id)
+        qualification = result.qualification
+        assert qualification is not None and stored is not None
+        assert (
+            stored.priority,
+            stored.priority_reason,
+            stored.service_fit,
+            stored.urgency_reason,
+            stored.urgency_phrase,
+            stored.urgency_days,
+        ) == (
+            qualification.priority,
+            qualification.priority_reason,
+            qualification.service_fit,
+            qualification.urgency.reason,
+            qualification.urgency.phrase,
+            qualification.urgency.days,
+        )
+        assert stored.priority_reason is not None
+
+
+def test_no_priority_reason_without_a_qualification(conn: sqlite3.Connection) -> None:
+    raw = raw_for("refused1")
+    enquiries.process_and_record(
+        conn, processed(raw=raw, extraction=RefusingExtraction()), raw, now=NOW
+    )
+    enquiries.record_failure(conn, "failed1", "TimeoutError", now=NOW)
+
+    for gmail_id in ("refused1", "failed1"):
+        stored = enquiries.get(conn, gmail_id)
+        assert stored is not None
+        assert (stored.priority_reason, stored.service_fit, stored.urgency_reason) == (
+            None,
+            None,
+            None,
+        )

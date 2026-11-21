@@ -5,8 +5,10 @@ Kept, per Gmail message:
   characters), subject (at most 300 characters, longer subjects are shortened) and the
   received time;
 - the outcome of processing as fixed codes: extraction status and block reason,
-  classification and its reason, missing essentials, priority, duplicate status and
-  reason, recommended actions, and why no Lead or Task was proposed;
+  classification and its reason, missing essentials, priority and the rule's reason
+  for it (service fit, urgency reason, and the matched profile phrase or number of
+  days), duplicate status and reason, recommended actions, and why no Lead or Task was
+  proposed;
 - a short summary from the validated extraction: contact name, company, intent, the
   intent detail (at most 200 characters, as validated) and the offered services the
   rules matched.
@@ -133,6 +135,11 @@ class EnquiryRecord:
     sync_run_id: int | None
     first_seen_at: str
     processed_at: str
+    priority_reason: str | None
+    service_fit: str | None
+    urgency_reason: str | None
+    urgency_phrase: str | None
+    urgency_days: int | None
 
 
 _COLUMNS = (
@@ -140,7 +147,7 @@ _COLUMNS = (
     "error_code, extraction_status, block_reason, contact_name, company, intent, summary, "
     "services, classification, classification_reason, missing, priority, duplicate_status, "
     "duplicate_reason, recommendations, lead_skip, task_skip, sync_run_id, first_seen_at, "
-    "processed_at"
+    "processed_at, priority_reason, service_fit, urgency_reason, urgency_phrase, urgency_days"
 )
 _LIST_COLUMNS = {"services", "missing", "recommendations"}
 
@@ -185,6 +192,11 @@ def outcome_fields(result: EnquiryResult, raw: RawEmail, plan: ProposalPlan) -> 
         "classification_reason": qualification.reason if qualification else None,
         "missing": json.dumps(list(qualification.missing) if qualification else []),
         "priority": qualification.priority if qualification else None,
+        "priority_reason": qualification.priority_reason if qualification else None,
+        "service_fit": qualification.service_fit if qualification else None,
+        "urgency_reason": qualification.urgency.reason if qualification else None,
+        "urgency_phrase": qualification.urgency.phrase if qualification else None,
+        "urgency_days": qualification.urgency.days if qualification else None,
         "duplicate_status": duplicates.status if duplicates else None,
         "duplicate_reason": duplicates.reason if duplicates else None,
         "recommendations": json.dumps(list(result.recommendations.actions)),

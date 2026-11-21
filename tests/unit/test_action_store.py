@@ -904,7 +904,7 @@ def test_a_version_2_database_with_actions_gains_enquiries_and_sync_runs(db_path
         conn.close()
     dump_before = _dump(db_path, ("actions", "authorizations", "action_events"))
     upgraded = store.connect(db_path)
-    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(store.MIGRATIONS)
     tables = {r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"enquiries", "sync_runs"} <= tables
     assert _dump(db_path, ("actions", "authorizations", "action_events")) == dump_before
@@ -912,7 +912,7 @@ def test_a_version_2_database_with_actions_gains_enquiries_and_sync_runs(db_path
     assert upgraded.execute("SELECT count(*) FROM enquiries").fetchone()[0] == 0
     upgraded.close()
     again = store.connect(db_path)
-    assert again.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert again.execute("PRAGMA user_version").fetchone()[0] == len(store.MIGRATIONS)
     again.close()
 
 
@@ -978,3 +978,31 @@ def test_store_operations_inside_an_outer_transaction_are_undone_with_it(
         raise ValueError
     assert conn.execute("SELECT count(*) FROM actions").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM action_events").fetchone()[0] == 0
+
+
+def test_a_version_3_database_keeps_its_enquiries_and_gains_the_priority_reason(
+    db_path: Path,
+) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "MIGRATIONS", store.MIGRATIONS[:3])
+        conn = store.connect(db_path)
+        conn.execute(
+            """INSERT INTO enquiries (gmail_id, processing_status, attempts, priority,
+                   first_seen_at, processed_at)
+               VALUES ('old1', 'processed', 1, 'high', 'x', 'x')"""
+        )
+        conn.close()
+    before = _dump(db_path, ("enquiries",))
+
+    upgraded = store.connect(db_path)
+    row = upgraded.execute(
+        """SELECT priority, priority_reason, service_fit, urgency_reason, urgency_phrase,
+                  urgency_days FROM enquiries WHERE gmail_id = 'old1'"""
+    ).fetchone()
+    upgraded.close()
+
+    assert row == ("high", None, None, None, None, None)
+    assert len(before) == 1
+    again = store.connect(db_path)
+    assert again.execute("PRAGMA user_version").fetchone()[0] == 4 == len(store.MIGRATIONS)
+    again.close()

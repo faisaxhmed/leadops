@@ -91,8 +91,9 @@ uv run python -m leadops.api
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/overview` | Actions by status, enquiry counts, the latest sync run |
-| `GET /api/enquiries`, `GET /api/enquiries/{gmail_id}` | Stored enquiry records (no email bodies) with their proposed actions |
+| `GET /api/overview` | Actions by status, enquiries by stage, the latest sync run |
+| `GET /api/enquiries`, `GET /api/enquiries/{gmail_id}` | Stored enquiry records (no email bodies) with their proposed actions and their stage: to decide, needs attention or done, with the next step or how it ended |
+| `GET /api/enquiries/{gmail_id}/activity` | Status changes of that enquiry's actions, newest first |
 | `GET /api/actions`, `GET /api/actions/{row}` | Actions; one action with its exact Salesforce fields, CRM evidence, review flags, full payload hash, approval and history |
 | `GET /api/activity` | Recent status changes and sync runs |
 | `POST /api/actions/{row}/approve`, `/reject`, `/revoke` | A decision on one action: `{"payload_hash": ..., "reviewer_id": ...}` |
@@ -105,13 +106,36 @@ uv run python -m leadops.api
 - Sync now runs in the background, one run at a time, processes at most `LEADOPS_SYNC_MAX_MESSAGES` new messages, skips messages already processed and never writes to Salesforce.
 - Requests are refused unless they come from this machine with `Host` set to `127.0.0.1:PORT` or `localhost:PORT`. Requests from other sites (`Sec-Fetch-Site`, `Origin`) are refused, and every request that can change something must be JSON and carry the header `X-LeadOps-Request: 1`.
 - Errors are JSON `{"error": {"code": ...}}` with fixed codes.
+- Outside `/api`, the built web interface is served from `LEADOPS_FRONTEND_DIR` (default `frontend/dist`) when it exists, under the same request checks.
 - External calls are bounded: MCP server start-up and handshake 30 s, each MCP request 60 s, each Gmail network operation 30 s; Salesforce and Claude calls have their own timeouts.
+
+## Web interface
+
+The web interface is a React + TypeScript application in `frontend/`, built into `frontend/dist` and served by the web API from the same address. It needs [Node.js](https://nodejs.org/) 20 or later.
+
+```
+cd frontend
+npm install
+npm run build        # then start the API: uv run python -m leadops.api
+```
+
+Open http://127.0.0.1:8000. On first use the browser asks for your name; it greets you and is recorded as the reviewer of your decisions. It is kept in that browser only and is not a login.
+
+For development, run the API and `npm run dev` together and open http://127.0.0.1:5173; the development server forwards `/api` to the API. Fonts are bundled with the application, so the interface makes no requests to other sites.
+
+The frontend's API types are generated from the API itself. After changing the API:
+
+```
+uv run python scripts/export_openapi.py frontend/src/api/openapi.json
+cd frontend && npm run types
+```
 
 ## Tests (offline)
 
 ```
 uv run pytest -q
 uv run ruff check .
+cd frontend && npm test && npm run typecheck
 ```
 
 The default test run never contacts Gmail, Salesforce or any other external service:

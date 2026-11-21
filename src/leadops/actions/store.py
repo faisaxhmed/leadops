@@ -334,7 +334,17 @@ CREATE TRIGGER enquiries_no_delete BEFORE DELETE ON enquiries
 BEGIN SELECT RAISE(ABORT, 'enquiries cannot be deleted'); END;
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3)
+# Version 4: the outcome of the priority rule, kept so a reviewer can see why an
+# enquiry has its priority (rule codes and the matched profile phrase, no email text).
+_SCHEMA_V4 = """
+ALTER TABLE enquiries ADD COLUMN priority_reason TEXT;
+ALTER TABLE enquiries ADD COLUMN service_fit TEXT;
+ALTER TABLE enquiries ADD COLUMN urgency_reason TEXT;
+ALTER TABLE enquiries ADD COLUMN urgency_phrase TEXT CHECK (length(urgency_phrase) <= 100);
+ALTER TABLE enquiries ADD COLUMN urgency_days INTEGER CHECK (urgency_days >= 0);
+"""
+
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4)
 
 
 class StateConflict(Exception):

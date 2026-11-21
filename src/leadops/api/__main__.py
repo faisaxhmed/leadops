@@ -1,6 +1,8 @@
 """Run the web API on 127.0.0.1: python -m leadops.api
 
-The port comes from LEADOPS_API_PORT (default 8000); the address is fixed. Sync now
+The port comes from LEADOPS_API_PORT (default 8000); the address is fixed. The built
+frontend is served from LEADOPS_FRONTEND_DIR (default frontend/dist) when it exists;
+otherwise only the API is served. Sync now
 uses the real Gmail account, Claude models and a read-mode CRM server; execution and
 reconciliation start a write-mode CRM server for each request.
 """
@@ -25,7 +27,13 @@ def main() -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     store.connect(db_path).close()  # create or migrate before serving
     sync = SyncSettings()
-    port = ApiSettings().api_port
+    api = ApiSettings()
+    port = api.api_port
+    frontend_dir = api.frontend_dir.resolve()
+    if not (frontend_dir / "index.html").is_file():
+        logging.getLogger(__name__).warning(
+            "No built frontend in %s; serving the API only", frontend_dir
+        )
     services = Services(
         db_path=db_path,
         ttl=timedelta(hours=ApprovalSettings().approval_ttl_hours),
@@ -36,7 +44,7 @@ def main() -> None:
         list_limit=sync.sync_list_limit,
     )
     uvicorn.run(
-        create_app(services, hosts=local_hosts(port)),
+        create_app(services, hosts=local_hosts(port), frontend_dir=frontend_dir),
         host=HOST,
         port=port,
         proxy_headers=False,

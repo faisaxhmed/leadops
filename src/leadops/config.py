@@ -194,8 +194,9 @@ class StoreSettings(BaseSettings):
 
 
 class ApiSettings(BaseSettings):
-    """The web application's port, read from LEADOPS_API_PORT. The address is always
-    127.0.0.1 and is not configurable."""
+    """The web application's port (LEADOPS_API_PORT) and the directory of the built
+    frontend it serves (LEADOPS_FRONTEND_DIR). The address is always 127.0.0.1 and is
+    not configurable."""
 
     model_config = SettingsConfigDict(
         env_prefix="LEADOPS_",
@@ -207,3 +208,4 @@ class ApiSettings(BaseSettings):
     )
 
     api_port: int = Field(8000, ge=1024, le=65535)
+    frontend_dir: Path = Path("frontend/dist")

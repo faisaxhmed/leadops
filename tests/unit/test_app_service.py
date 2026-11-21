@@ -148,6 +148,10 @@ def test_actions_are_listed_in_row_order_with_their_stored_state(
     assert [row.row_id for row in listed] == [lead_row, task_row]
     lead, task = listed
     stored = store.get_action(conn, lead_row)
+    created_at, updated_at = conn.execute(
+        "SELECT created_at, updated_at FROM actions WHERE row_id = ?", (lead_row,)
+    ).fetchone()
+    assert created_at <= updated_at
     assert lead == ActionSummary(
         row_id=lead_row,
         kind="crm.create_lead",
@@ -159,6 +163,8 @@ def test_actions_are_listed_in_row_order_with_their_stored_state(
         payload_hash=stored.payload_hash,
         error_code=None,
         external_id=None,
+        created_at=created_at,
+        updated_at=updated_at,
     )
     assert (task.kind, task.status, task.depends_on) == (
         "crm.create_followup_task",

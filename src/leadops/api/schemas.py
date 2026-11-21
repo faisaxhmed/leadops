@@ -22,6 +22,7 @@ from leadops.app_service import (
     HistoryEvent,
     Overview,
     RetryResult,
+    Stage,
 )
 from leadops.sync import SyncRun
 
@@ -75,6 +76,8 @@ class ActionSummaryOut(_Response):
     payload_hash: str
     error_code: str | None
     external_id: str | None
+    created_at: str
+    updated_at: str
 
     @classmethod
     def of(cls, summary: ActionSummary) -> "ActionSummaryOut":
@@ -246,7 +249,12 @@ class SyncRunOut(_Response):
 
 
 class EnquiryOut(_Response):
-    """A stored enquiry record (no body text) and its proposed actions."""
+    """A stored enquiry record (no body text), its proposed actions and its stage.
+
+    stage, next_step, next_row_id and resolution come from AppService.enquiry_stage:
+    next_step (and next_row_id, when the step concerns one action) unless the stage is
+    done; resolution only when it is done.
+    """
 
     gmail_id: str
     thread_id: str | None
@@ -275,13 +283,27 @@ class EnquiryOut(_Response):
     sync_run_id: int | None
     first_seen_at: str
     processed_at: str
+    # Why the priority rule gave this priority; empty for records made before it was kept.
+    priority_reason: str | None
+    service_fit: str | None
+    urgency_reason: str | None
+    urgency_phrase: str | None
+    urgency_days: int | None
     actions: list[ActionSummaryOut]
+    stage: Stage
+    next_step: str | None
+    next_row_id: int | None
+    resolution: str | None
 
     @classmethod
     def of(cls, view: EnquiryView) -> "EnquiryOut":
         return cls(
             **view.record.__dict__,
             actions=[ActionSummaryOut.of(action) for action in view.actions],
+            stage=view.stage.stage,
+            next_step=view.stage.next_step,
+            next_row_id=view.stage.row_id,
+            resolution=view.stage.resolution,
         )
 
 
@@ -290,11 +312,17 @@ class StatusCount(_Response):
     count: int
 
 
+class StageCount(_Response):
+    stage: Stage
+    count: int
+
+
 class OverviewOut(_Response):
     actions_by_status: list[StatusCount]
     enquiries_processed: int
     enquiries_retrying: int
     enquiries_given_up: int
+    enquiries_by_stage: list[StageCount]
     latest_sync: SyncRunOut | None
     sync_running: bool
 
@@ -309,6 +337,9 @@ class OverviewOut(_Response):
             enquiries_processed=overview.enquiries_processed,
             enquiries_retrying=overview.enquiries_retrying,
             enquiries_given_up=overview.enquiries_given_up,
+            enquiries_by_stage=[
+                StageCount(stage=stage, count=count) for stage, count in overview.enquiries_by_stage
+            ],
             latest_sync=SyncRunOut.of(latest) if latest is not None else None,
             sync_running=latest is not None and latest.status == "running",
         )

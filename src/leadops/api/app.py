@@ -24,6 +24,12 @@ its progress is read from /api/sync/runs. Only one run can be running. The run u
 the inbox listing and the processing function only, which open read-mode servers, so
 it never writes to Salesforce.
 
+Frontend: when a built frontend directory is given (it contains index.html), every
+GET path outside /api serves a file from it, or index.html for the application's own
+page routes. Only files inside that directory with a known web file type are served;
+a path that names a missing file is not found. /api paths never reach the frontend,
+and the request protections apply to the frontend as to the API.
+
 Database connections: each request opens its own SQLite connection and closes it when
 the request ends, and the background sync has its own. A connection is used only on
 the event loop's thread; work in worker threads (sync listing and processing) never
@@ -47,7 +53,7 @@ import anyio
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from leadops.actions import store
@@ -89,6 +95,20 @@ _STATUS_BY_CODE = {
     "sync_unavailable": 503,
 }
 _GMAIL_ID = r"^[A-Za-z0-9]{1,64}$"
+# The only file types the frontend directory serves.
+_WEB_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".txt": "text/plain; charset=utf-8",
+}
 
 RowId = Annotated[int, PathParam(ge=1)]
 
@@ -183,8 +203,11 @@ class SyncRunner:
         )
 
 
-def create_app(services: Services, *, hosts: Iterable[str]) -> FastAPI:
-    """The application; hosts are the accepted Host header values (security.local_hosts)."""
+def create_app(
+    services: Services, *, hosts: Iterable[str], frontend_dir: Path | None = None
+) -> FastAPI:
+    """The application; hosts are the accepted Host header values (security.local_hosts).
+    frontend_dir, if it holds a built frontend (index.html), is served outside /api."""
     runner = SyncRunner(services)
 
     @asynccontextmanager
@@ -256,14 +279,23 @@ def create_app(services: Services, *, hosts: Iterable[str]) -> FastAPI:
     async def list_enquiries(
         conn: Connection, limit: Annotated[int, Query(ge=1, le=200)] = 50
     ) -> list[EnquiryOut]:
-        views = service(conn, prepared=False).enquiries(limit)
+        views = service(conn).enquiries(limit)
         return [EnquiryOut.of(view) for view in views]
 
     @app.get("/api/enquiries/{gmail_id}", response_model=EnquiryOut)
     async def get_enquiry(
         conn: Connection, gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)]
     ) -> EnquiryOut:
-        return EnquiryOut.of(service(conn, prepared=False).enquiry(gmail_id))
+        return EnquiryOut.of(service(conn).enquiry(gmail_id))
+
+    @app.get("/api/enquiries/{gmail_id}/activity", response_model=list[ActivityEventOut])
+    async def enquiry_activity(
+        conn: Connection,
+        gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)],
+        limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    ) -> list[ActivityEventOut]:
+        events = service(conn, prepared=False).activity(limit, enquiry_id=gmail_id)
+        return [ActivityEventOut.of(event) for event in events]
 
     @app.get("/api/actions", response_model=list[ActionSummaryOut])
     async def list_actions(
@@ -352,7 +384,29 @@ def create_app(services: Services, *, hosts: Iterable[str]) -> FastAPI:
     async def sync_run(conn: Connection, run_id: RowId) -> SyncRunOut:
         return SyncRunOut.of(get_run(conn, run_id))
 
+    if frontend_dir is not None and (frontend_dir / "index.html").is_file():
+        _serve_frontend(app, frontend_dir.resolve())
     return app
+
+
+def _serve_frontend(app: FastAPI, root: Path) -> None:
+    """Serve the built frontend for every GET path outside /api (registered last, so
+    the API routes match first)."""
+    index = root / "index.html"
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def frontend(path: str) -> FileResponse:
+        if path == "api" or path.startswith("api/"):
+            raise StarletteHTTPException(404)
+        name = path.rsplit("/", 1)[-1]
+        if "." not in name:
+            # A page route of the application: the frontend's router handles it.
+            return FileResponse(index, media_type=_WEB_TYPES[".html"])
+        candidate = (root / path).resolve()
+        media_type = _WEB_TYPES.get(candidate.suffix.lower())
+        if media_type is None or not candidate.is_relative_to(root) or not candidate.is_file():
+            raise StarletteHTTPException(404)
+        return FileResponse(candidate, media_type=media_type)
 
 
 def _reviewer(reviewer_id: str) -> Reviewer:
