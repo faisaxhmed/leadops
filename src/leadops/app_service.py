@@ -44,6 +44,14 @@ Decisions and execution:
 - reconcile(): compare Salesforce with an action whose outcome is uncertain or whose
   create met an existing key.
 - allow_retry() and retry(): another attempt, only where the rules allow one.
+- run_plan(): one explicit request approves and executes one enquiry's plan:
+  every open action of the enquiry, each with the full hash the person was shown. The
+  plan is verified and a plan run started in one transaction (at most one running run
+  per enquiry). Each action is then granted just before its own attempt and executed
+  through the unchanged executor and gate, in row order (a Lead before its Task); the
+  run stops at the first action that does not succeed, so a dependent action is never
+  granted unless its dependency succeeded. An action left approved but unclaimed is
+  expired, so no unused grant stays executable. Nothing is retried or reconciled.
 Every one of them takes the full 64-character payload hash of the action as the
 caller displayed it and refuses with hash_mismatch if it is not exactly the stored
 hash, so a decision or attempt always concerns the verified action the person saw.
@@ -64,8 +72,8 @@ only display state and never feed a decision.
 """
 
 import sqlite3
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -351,6 +359,34 @@ class RetryResult:
 # remaining conditions (temporary failure codes, attempts left).
 _ALLOW_RETRY_FROM = ("not_sent", "failed")
 
+# A plan run not updated for this long is treated as abandoned (its process ended);
+# longer than an execution's own stale limit.
+PLAN_STALE_AFTER = timedelta(minutes=10)
+
+# Statuses a plan approves and runs; every other action of the enquiry must be finished.
+_PLAN_OPEN = ("proposed", "expired")
+_PLAN_FINISHED = ("succeeded", "rejected", "superseded")
+
+
+@dataclass(frozen=True)
+class PlanItem:
+    """One action of a plan as the person was shown it."""
+
+    row_id: int
+    payload_hash: str
+
+
+@dataclass(frozen=True)
+class PlanResult:
+    """outcome: completed (every action succeeded), stopped (an action did not
+    succeed; later actions were not granted or attempted). reports: one per attempted
+    action, in order; not_attempted: the plan's actions that were never attempted."""
+
+    run_id: int
+    outcome: Literal["completed", "stopped"]
+    reports: tuple[Report, ...]
+    not_attempted: tuple[int, ...]
+
 
 _SUMMARY_COLUMNS = """row_id, kind, version, status, attempts, depends_on, enquiry_id,
                       payload_hash, error_code, external_id, created_at, updated_at"""
@@ -369,6 +405,7 @@ class AppService:
         self._authorization = AuthorizationService(conn, ttl=ttl, clock=clock)
 
     def prepare(self) -> Preparation:
+        store.recover_stale_plan_runs(self._conn, now=self._clock(), stale_after=PLAN_STALE_AFTER)
         expired = store.expire_approvals(self._conn, now=self._clock())
         recovered = Executor(self._conn, None, clock=self._clock).recover_stale()
         return Preparation(tuple(expired), tuple(recovered))
@@ -565,6 +602,102 @@ class AppService:
         allowed_now = self.allow_retry(row_id, payload_hash, reviewer)
         report = await self.execute(row_id, payload_hash, reviewer, open_tools)
         return RetryResult(allowed_now, report)
+
+    # Plans
+
+    async def run_plan(
+        self,
+        enquiry_id: str,
+        items: Sequence[PlanItem],
+        reviewer: Reviewer,
+        open_tools: OpenTools,
+    ) -> PlanResult:
+        """Approve and execute one enquiry's plan, from one explicit request.
+
+        Refusals (nothing recorded, nothing sent): not_found (no enquiry record),
+        invalid_plan (empty or repeated actions), plan_mismatch (the plan is not exactly
+        the enquiry's open actions), plan_not_ready (another action of the enquiry is not
+        finished, or a dependency was declined), hash_mismatch or integrity_failure (an
+        action is not the one shown), plan_running (a run for this enquiry is running).
+        If the write session cannot be opened, the error is raised after the run is
+        closed with nothing granted.
+        """
+        now = self._clock()
+        store.recover_stale_plan_runs(
+            self._conn, now=now, stale_after=PLAN_STALE_AFTER, enquiry_id=enquiry_id
+        )
+        with store.transaction(self._conn):
+            actions = self._verify_plan(enquiry_id, items)
+            try:
+                run_id = store.start_plan_run(
+                    self._conn,
+                    enquiry_id,
+                    reviewer.reviewer_id,
+                    [action.row_id for action in actions],
+                    now=now,
+                )
+            except store.PlanRunActive:
+                raise ServiceError("plan_running") from None
+        reports: list[Report] = []
+        try:
+            async with open_tools() as tools:
+                for action in actions:
+                    store.touch_plan_run(self._conn, run_id, now=self._clock())
+                    try:
+                        self.approve(action.row_id, action.payload_hash, reviewer)
+                    except ServiceError as exc:
+                        current = store.get_action(self._conn, action.row_id)
+                        reports.append(Report(action.row_id, current.status, exc.code))
+                        break
+                    report = await self.execute(
+                        action.row_id, action.payload_hash, reviewer, lambda: nullcontext(tools)
+                    )
+                    reports.append(report)
+                    if report.status != "succeeded":
+                        break
+        finally:
+            for action in actions:
+                store.withdraw_unclaimed(self._conn, action.row_id, now=self._clock())
+            completed = len(reports) == len(actions) and all(
+                report.status == "succeeded" for report in reports
+            )
+            outcome = "completed" if completed else "stopped" if reports else "not_started"
+            store.finish_plan_run(self._conn, run_id, outcome, now=self._clock())
+        attempted = {report.row_id for report in reports if report.attempt is not None}
+        return PlanResult(
+            run_id=run_id,
+            outcome="completed" if completed else "stopped",
+            reports=tuple(reports),
+            not_attempted=tuple(a.row_id for a in actions if a.row_id not in attempted),
+        )
+
+    def _verify_plan(self, enquiry_id: str, items: Sequence[PlanItem]) -> list[store.ActionRow]:
+        """The plan's actions in execution order, after every check that must pass
+        before anything is recorded."""
+        rows = [item.row_id for item in items]
+        if not rows or len(set(rows)) != len(rows):
+            raise ServiceError("invalid_plan")
+        if enquiry_records.get(self._conn, enquiry_id) is None:
+            raise ServiceError("not_found")
+        current = self._actions_for([enquiry_id]).get(enquiry_id, ())
+        open_rows = {a.row_id for a in current if a.status in _PLAN_OPEN}
+        if any(a.status not in _PLAN_OPEN + _PLAN_FINISHED for a in current):
+            raise ServiceError("plan_not_ready")
+        if set(rows) != open_rows:
+            raise ServiceError("plan_mismatch")
+        status = {a.row_id: a.status for a in current}
+        actions = sorted(
+            (self._current(item.row_id, item.payload_hash) for item in items),
+            key=lambda action: action.row_id,
+        )
+        for action in actions:
+            if action.depends_on is None:
+                continue
+            if action.depends_on in open_rows and action.depends_on < action.row_id:
+                continue
+            if status.get(action.depends_on) != "succeeded":
+                raise ServiceError("plan_not_ready", action.row_id)
+        return actions
 
     # Helpers
 

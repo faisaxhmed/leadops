@@ -280,10 +280,10 @@ function EnquiryGroupView({ group, category, today }: { group: Group; category: 
           {group.label}
         </h2>
       )}
-      <ul className="enquiry-rows">
+      <ul className="enquiry-cards">
         {group.enquiries.map((enquiry) => (
           <li key={enquiry.gmail_id}>
-            <EnquiryRow enquiry={enquiry} featured={category === "to-decide" && enquiry.priority === "high"} today={today} />
+            <EnquiryCard enquiry={enquiry} category={category} today={today} />
           </li>
         ))}
       </ul>
@@ -291,29 +291,58 @@ function EnquiryGroupView({ group, category, today }: { group: Group; category: 
   );
 }
 
-function EnquiryRow({ enquiry, featured, today }: { enquiry: Enquiry; featured: boolean; today: Date }) {
+const CARD_CTA: Record<Category, string> = { "to-decide": "Review", "needs-attention": "Look into it", done: "View" };
+
+function cardTone(enquiry: Enquiry, category: Category): string {
+  if (category === "needs-attention") return "problem";
+  if (category === "done") return enquiry.resolution === "added" || enquiry.resolution === "partly_added" ? "done" : "closed";
+  return "ready";
+}
+
+function EnquiryCard({ enquiry, category, today }: { enquiry: Enquiry; category: Category; today: Date }) {
   const customer = customerName(enquiry);
   const subject = subjectOf(enquiry);
   const line = rowLine(enquiry);
   const priority = priorityOf(enquiry);
   const detail = customerDetail(enquiry);
+  const tone = cardTone(enquiry, category);
   return (
     <Link
       to={`/enquiries/${enquiry.gmail_id}`}
-      className={featured ? "enquiry-row enquiry-row--featured" : "enquiry-row"}
+      className={`enquiry-card enquiry-card--${tone}`}
       aria-label={`${customer}: ${subject}. ${line}${priority ? `. ${PRIORITY_WORD[priority]}` : ""}`}
     >
-      <span className="enquiry-row__customer">
-        <span className="enquiry-row__name">{customer}</span>
-        {detail && <span className="enquiry-row__detail">{detail}</span>}
+      <span className="enquiry-card__top">
+        <span className="enquiry-card__who">
+          <span className="enquiry-card__name">{customer}</span>
+          {detail && (
+            <>
+              <span className="enquiry-card__detail" aria-hidden="true">
+                {" · "}
+              </span>
+              <span className="enquiry-card__detail">{detail}</span>
+            </>
+          )}
+        </span>
+        {priority && (
+          <span className={`priority-tag priority-tag--${priority}`}>
+            <span className="priority-tag__dot" aria-hidden="true" />
+            {PRIORITY_WORD[priority]}
+          </span>
+        )}
       </span>
-      <span className="enquiry-row__main">
-        <span className="enquiry-row__subject">{subject}</span>
-        <span className="enquiry-row__line">{line}</span>
-      </span>
-      <span className="enquiry-row__time">{timeLabel(rowTime(enquiry), today)}</span>
-      <span className={featured ? "row-arrow row-arrow--filled" : "row-arrow"} aria-hidden="true">
-        →
+      <span className="enquiry-card__subject">{subject}</span>
+      <span className="enquiry-card__foot">
+        <span className="enquiry-card__status">
+          <span className="enquiry-card__dot" aria-hidden="true" />
+          {line}
+        </span>
+        <span className="enquiry-card__end">
+          <span className="enquiry-card__time">{timeLabel(rowTime(enquiry), today)}</span>
+          <span className={category === "to-decide" ? "card-cta" : "card-cta card-cta--quiet"} aria-hidden="true">
+            {CARD_CTA[category]} <span>→</span>
+          </span>
+        </span>
       </span>
     </Link>
   );

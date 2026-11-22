@@ -6,9 +6,9 @@ export type SortOrder = "priority" | "newest";
 export type PriorityFilter = Priority | "all";
 
 export const CATEGORIES: { id: Category; stage: Stage; label: string }[] = [
-  { id: "to-decide", stage: "to_decide", label: "To decide" },
-  { id: "needs-attention", stage: "needs_attention", label: "Needs attention" },
-  { id: "done", stage: "done", label: "Done" },
+  { id: "to-decide", stage: "to_decide", label: "Ready for action" },
+  { id: "needs-attention", stage: "needs_attention", label: "Needs review" },
+  { id: "done", stage: "done", label: "Completed" },
 ];
 
 export function parseCategory(value: string | null): Category {
@@ -287,7 +287,7 @@ export function timeLabel(value: string | null, now: Date): string {
 }
 
 export const EMPTY_TAB: Record<Category, string> = {
-  "to-decide": "Nothing needs your decision right now.",
-  "needs-attention": "Nothing needs attention.",
-  done: "Nothing finished yet.",
+  "to-decide": "Nothing is ready for action right now.",
+  "needs-attention": "Nothing needs review.",
+  done: "Nothing completed yet.",
 };

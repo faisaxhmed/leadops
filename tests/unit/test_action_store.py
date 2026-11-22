@@ -1004,5 +1004,24 @@ def test_a_version_3_database_keeps_its_enquiries_and_gains_the_priority_reason(
     assert row == ("high", None, None, None, None, None)
     assert len(before) == 1
     again = store.connect(db_path)
-    assert again.execute("PRAGMA user_version").fetchone()[0] == 4 == len(store.MIGRATIONS)
+    assert again.execute("PRAGMA user_version").fetchone()[0] == len(store.MIGRATIONS)
     again.close()
+
+
+def test_a_version_4_database_gains_plan_runs_and_keeps_its_actions(db_path: Path) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "MIGRATIONS", store.MIGRATIONS[:4])
+        conn = store.connect(db_path)
+        store.insert_proposal(conn, lead_envelope(), actor="p", now=NOW)
+        conn.close()
+    before = _dump(db_path, ("actions", "action_events", "authorizations"))
+
+    upgraded = store.connect(db_path)
+    version = upgraded.execute("PRAGMA user_version").fetchone()[0]
+    store.start_plan_run(upgraded, "e1", "faisa", [1], now=NOW)
+    with pytest.raises(store.PlanRunActive):
+        store.start_plan_run(upgraded, "e1", "faisa", [1], now=NOW)
+    upgraded.close()
+
+    assert version == 5 == len(store.MIGRATIONS)
+    assert _dump(db_path, ("actions", "action_events", "authorizations")) == before

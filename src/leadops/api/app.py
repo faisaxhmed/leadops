@@ -72,6 +72,8 @@ from leadops.api.schemas import (
     ErrorResponse,
     GrantOut,
     OverviewOut,
+    PlanOut,
+    PlanRequest,
     ReconcileRequest,
     ReportOut,
     RetryOut,
@@ -79,7 +81,7 @@ from leadops.api.schemas import (
     SyncRunOut,
 )
 from leadops.api.security import RequestGuard
-from leadops.app_service import AppService, OpenTools, ServiceError
+from leadops.app_service import AppService, OpenTools, PlanItem, ServiceError
 from leadops.live import WriteSessionUnavailable
 from leadops.sync import Inbox, Process, SyncError, SyncService, get_run, recent_runs
 
@@ -366,6 +368,22 @@ def create_app(
         )
         _attempted(result.report)
         return RetryOut.of(result)
+
+    @app.post("/api/enquiries/{gmail_id}/plan/run", response_model=PlanOut)
+    async def run_plan(
+        conn: Connection,
+        gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)],
+        body: PlanRequest,
+    ) -> PlanOut:
+        """Approve and execute one enquiry's plan: every open action, each with
+        the full hash shown, in one explicit request."""
+        app_service = service(conn)
+        reviewer = _reviewer(body.reviewer_id)
+        items = [PlanItem(item.row_id, item.payload_hash) for item in body.actions]
+        result = await _shielded(
+            app_service.run_plan, gmail_id, items, reviewer, services.open_tools
+        )
+        return PlanOut.of(result)
 
     # Sync now
 

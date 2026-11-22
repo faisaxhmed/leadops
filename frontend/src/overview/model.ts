@@ -107,26 +107,42 @@ export function recentlyCompleted(enquiries: Enquiry[], limit = MAX_COMPLETED_RO
   return rows.sort((a, b) => b.completedAt.localeCompare(a.completedAt)).slice(0, limit);
 }
 
-export function decisionSentence(count: number): { strong: string; rest: string } | null {
-  if (count === 0) return null;
-  return count === 1
-    ? { strong: "1 enquiry", rest: " needs your decision." }
-    : { strong: `${count} enquiries`, rest: " need your decision." };
+/** Next steps that are a request for the person's authorization. Approved actions waiting
+ * to be carried out, and retries, are ready for action but no longer await approval. */
+const APPROVAL_STEPS = new Set(["approve", "approve_again"]);
+
+export function awaitingApproval(enquiries: Enquiry[]): Enquiry[] {
+  return awaitingDecision(enquiries).filter((enquiry) => APPROVAL_STEPS.has(enquiry.next_step ?? ""));
 }
 
-/** The quiet line for enquiries a person must look into (problems or manual work);
- * null when there are none. */
-export function attentionLine(count: number): string | null {
+/** Ready for action, but already approved (or allowed to retry): waiting to be carried out. */
+export function readyToCarryOut(enquiries: Enquiry[]): Enquiry[] {
+  return awaitingDecision(enquiries).filter((enquiry) => !APPROVAL_STEPS.has(enquiry.next_step ?? ""));
+}
+
+export function approvalSentence(count: number): { strong: string; rest: string } | null {
   if (count === 0) return null;
-  return count === 1 ? "1 enquiry needs attention" : `${count} enquiries need attention`;
+  return count === 1
+    ? { strong: "1 enquiry", rest: " is awaiting your approval." }
+    : { strong: `${count} enquiries`, rest: " are awaiting your approval." };
+}
+
+/** "N approved, ready to carry out"; null when there are none. */
+export function readyLine(count: number): string | null {
+  if (count === 0) return null;
+  return count === 1 ? "1 approved, ready to carry out" : `${count} approved, ready to carry out`;
+}
+
+/** Enquiries with a problem or an uncertain outcome that a person should look into. */
+export function reviewLine(count: number): string | null {
+  if (count === 0) return null;
+  return count === 1 ? "1 enquiry needs review" : `${count} enquiries need review`;
 }
 
 /** Where the attention line leads: the Enquiries screen, opened on that category. */
 export const NEEDS_ATTENTION_PATH = "/enquiries?category=needs-attention";
 
-export function reviewButtonLabel(count: number): string {
-  return count === 1 ? "Review 1 enquiry" : `Review ${count} enquiries`;
-}
+export const REVIEW_BUTTON_LABEL = "Review enquiries";
 
 export function greetingWord(now: Date): string {
   const hour = now.getHours();

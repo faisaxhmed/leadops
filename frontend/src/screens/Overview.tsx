@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import type { Enquiry } from "../api/client";
 import {
   actionLine,
-  attentionLine,
+  approvalSentence,
+  awaitingApproval,
   awaitingDecision,
   customerName,
-  decisionSentence,
   greetingWord,
   lastCheckFailed,
   lastCheckedLabel,
@@ -14,8 +14,11 @@ import {
   MAX_ATTENTION_CARDS,
   NEEDS_ATTENTION_PATH,
   priorityOf,
+  readyLine,
+  readyToCarryOut,
   recentlyCompleted,
-  reviewButtonLabel,
+  REVIEW_BUTTON_LABEL,
+  reviewLine,
   subjectOf,
   type Priority,
 } from "../overview/model";
@@ -77,8 +80,9 @@ export function OverviewScreen({ reviewer, now = () => new Date() }: { reviewer:
 
 function DecisionLine({ state }: { state: ReturnType<typeof useOverviewData>["state"] }) {
   if (state.kind !== "ready") return <p className="overview-greeting__line">&nbsp;</p>;
-  const sentence = decisionSentence(stageCount(state.data, "to_decide"));
-  const attention = attentionLine(stageCount(state.data, "needs_attention"));
+  const sentence = approvalSentence(awaitingApproval(state.data.enquiries).length);
+  const ready = readyLine(readyToCarryOut(state.data.enquiries).length);
+  const review = reviewLine(stageCount(state.data, "needs_attention"));
   return (
     <>
       {sentence ? (
@@ -88,13 +92,19 @@ function DecisionLine({ state }: { state: ReturnType<typeof useOverviewData>["st
         </p>
       ) : (
         <p className="overview-greeting__line">
-          {attention ? "Nothing needs your decision." : "You're all caught up."}
+          {review || ready ? "Nothing is awaiting your approval." : "You're all caught up."}
         </p>
       )}
-      {attention && (
-        <Link className="attention-line" to={NEEDS_ATTENTION_PATH}>
+      {ready && (
+        <Link className="attention-line attention-line--ready" to="/enquiries">
           <span className="attention-line__dot" aria-hidden="true" />
-          {attention} <span aria-hidden="true">→</span>
+          {ready} <span aria-hidden="true">→</span>
+        </Link>
+      )}
+      {review && (
+        <Link className="attention-line attention-line--review" to={NEEDS_ATTENTION_PATH}>
+          <span className="attention-line__dot" aria-hidden="true" />
+          {review} <span aria-hidden="true">→</span>
         </Link>
       )}
     </>
@@ -105,17 +115,13 @@ function stageCount(data: OverviewData, stage: "to_decide" | "needs_attention" |
   return data.overview.enquiries_by_stage.find((entry) => entry.stage === stage)?.count ?? 0;
 }
 
-function toDecideCount(data: OverviewData): number {
-  return stageCount(data, "to_decide");
-}
-
 function ReviewButton({ data }: { data: OverviewData }) {
-  const count = toDecideCount(data);
-  const first = awaitingDecision(data.enquiries)[0];
-  if (count === 0 || !first) return null;
+  const ready = stageCount(data, "to_decide");
+  const review = stageCount(data, "needs_attention");
+  if (ready === 0 && review === 0) return null;
   return (
-    <Link className="primary-button" to={`/enquiries/${first.gmail_id}`}>
-      {reviewButtonLabel(count)} <span aria-hidden="true">→</span>
+    <Link className="primary-button" to={ready > 0 ? "/enquiries" : NEEDS_ATTENTION_PATH}>
+      {REVIEW_BUTTON_LABEL} <span aria-hidden="true">→</span>
     </Link>
   );
 }
@@ -165,14 +171,14 @@ function OverviewLists({ data }: { data: OverviewData }) {
       <section className="overview-section" aria-labelledby="attention-heading">
         <div className="overview-section__head">
           <h2 id="attention-heading" className="eyebrow">
-            Needs your attention
+            Ready for action
           </h2>
           <Link className="see-all" to="/enquiries">
             See all <span aria-hidden="true">→</span>
           </Link>
         </div>
         {cards.length === 0 ? (
-          <p className="overview-quiet">Nothing needs your decision right now.</p>
+          <p className="overview-quiet">Nothing is ready for action right now.</p>
         ) : (
           <ul className="attention-list">
             {cards.map((enquiry) => (
@@ -227,10 +233,12 @@ function AttentionCard({ enquiry }: { enquiry: Enquiry }) {
           )}
         </span>
         <span className="attention-card__subject">{subject}</span>
-        <span className="attention-card__action">{action}</span>
-      </span>
-      <span className="round-arrow" aria-hidden="true">
-        →
+        <span className="attention-card__foot">
+          <span className="attention-card__action">{action}</span>
+          <span className="card-cta" aria-hidden="true">
+            Review <span>→</span>
+          </span>
+        </span>
       </span>
     </Link>
   );

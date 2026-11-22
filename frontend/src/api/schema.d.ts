@@ -208,6 +208,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/enquiries/{gmail_id}/plan/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Plan
+         * @description Approve and execute one enquiry's plan: every open action, each with
+         *     the full hash shown, in one explicit request.
+         */
+        post: operations["run_plan_api_enquiries__gmail_id__plan_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/overview": {
         parameters: {
             query?: never;
@@ -559,6 +580,40 @@ export interface components {
             latest_sync: components["schemas"]["SyncRunOut"] | null;
             /** Sync Running */
             sync_running: boolean;
+        };
+        /** PlanAction */
+        PlanAction: {
+            /** Payload Hash */
+            payload_hash: string;
+            /** Row Id */
+            row_id: number;
+        };
+        /**
+         * PlanOut
+         * @description The outcome of a plan run: one report per attempted action, in order.
+         */
+        PlanOut: {
+            /** Not Attempted */
+            not_attempted: number[];
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "completed" | "stopped";
+            /** Reports */
+            reports: components["schemas"]["ReportOut"][];
+            /** Run Id */
+            run_id: number;
+        };
+        /**
+         * PlanRequest
+         * @description Approve and run one enquiry's plan: every open action, with the hash shown.
+         */
+        PlanRequest: {
+            /** Actions */
+            actions: components["schemas"]["PlanAction"][];
+            /** Reviewer Id */
+            reviewer_id: string;
         };
         /** ReconcileRequest */
         ReconcileRequest: {
@@ -1062,6 +1117,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivityEventOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_plan_api_enquiries__gmail_id__plan_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gmail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOut"];
                 };
             };
             /** @description Validation Error */

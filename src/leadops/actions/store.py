@@ -26,6 +26,7 @@ hold IDs, statuses, codes and timestamps only.
 """
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -344,7 +345,34 @@ ALTER TABLE enquiries ADD COLUMN urgency_phrase TEXT CHECK (length(urgency_phras
 ALTER TABLE enquiries ADD COLUMN urgency_days INTEGER CHECK (urgency_days >= 0);
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4)
+# Version 5: plan runs. One explicit request from a person approves and executes one
+# enquiry's plan; at most one run per enquiry is running at a time (partial unique
+# index, also across processes). Finished runs are immutable; none are deleted.
+_SCHEMA_V5 = """
+CREATE TABLE plan_runs (
+    run_id INTEGER PRIMARY KEY,
+    enquiry_id TEXT NOT NULL,
+    reviewer_id TEXT NOT NULL CHECK (length(reviewer_id) BETWEEN 1 AND 120),
+    action_rows TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'finished', 'interrupted')),
+    outcome TEXT CHECK (outcome IN ('completed', 'stopped', 'not_started')),
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    CHECK ((status = 'running') = (finished_at IS NULL)),
+    CHECK (outcome IS NULL OR status = 'finished')
+);
+CREATE UNIQUE INDEX plan_runs_one_running ON plan_runs (enquiry_id) WHERE status = 'running';
+
+CREATE TRIGGER plan_runs_no_delete BEFORE DELETE ON plan_runs
+BEGIN SELECT RAISE(ABORT, 'plan runs cannot be deleted'); END;
+
+CREATE TRIGGER plan_runs_finished_immutable BEFORE UPDATE ON plan_runs
+WHEN OLD.status != 'running'
+BEGIN SELECT RAISE(ABORT, 'finished plan runs cannot be changed'); END;
+"""
+
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4, _SCHEMA_V5)
 
 
 class StateConflict(Exception):
@@ -854,6 +882,102 @@ def expire_approvals(conn: sqlite3.Connection, *, now: datetime) -> list[int]:
         for row_id in rows:
             _set_status(conn, row_id, ("approved",), "expired", actor="system", now=now)
         return rows
+
+
+def withdraw_unclaimed(conn: sqlite3.Connection, row_id: int, *, now: datetime) -> bool:
+    """Expire an approved action that was never claimed, so its grant cannot be used:
+    another attempt then needs a fresh approval. Returns False (nothing changed) if the
+    action is not approved."""
+    with transaction(conn):
+        try:
+            _set_status(conn, row_id, ("approved",), "expired", actor="system", now=now)
+        except StateConflict:
+            return False
+        return True
+
+
+class PlanRunActive(Exception):
+    """Another plan run for the same enquiry is running."""
+
+
+def recover_stale_plan_runs(
+    conn: sqlite3.Connection,
+    *,
+    now: datetime,
+    stale_after: timedelta,
+    enquiry_id: str | None = None,
+) -> list[int]:
+    """Interrupt running plan runs not updated for stale_after (their process ended)
+    and expire any action they left approved but unclaimed. Returns their run IDs."""
+    at = timestamp(now)
+    where = "" if enquiry_id is None else "AND enquiry_id = :enquiry_id"
+    with transaction(conn):
+        stale = conn.execute(
+            f"""SELECT run_id, action_rows FROM plan_runs
+                WHERE status = 'running' AND updated_at < :cutoff {where}""",
+            {"cutoff": timestamp(now - stale_after), "enquiry_id": enquiry_id},
+        ).fetchall()
+        for run_id, rows in stale:
+            conn.execute(
+                """UPDATE plan_runs SET status = 'interrupted', updated_at = ?, finished_at = ?
+                   WHERE run_id = ?""",
+                (at, at, run_id),
+            )
+            for row_id in json.loads(rows):
+                withdraw_unclaimed(conn, row_id, now=now)
+        return [run_id for run_id, _ in stale]
+
+
+def start_plan_run(
+    conn: sqlite3.Connection,
+    enquiry_id: str,
+    reviewer_id: str,
+    action_rows: list[int],
+    *,
+    now: datetime,
+) -> int:
+    """Record a running plan run, or raise PlanRunActive if one is running for this
+    enquiry (recover stale runs first). Call inside the transaction that verifies the
+    run, so a refusal leaves no run behind."""
+    at = timestamp(now)
+    with transaction(conn):
+        try:
+            cursor = conn.execute(
+                """INSERT INTO plan_runs (enquiry_id, reviewer_id, action_rows, status,
+                       started_at, updated_at) VALUES (?, ?, ?, 'running', ?, ?)""",
+                (enquiry_id, reviewer_id, json.dumps(action_rows), at, at),
+            )
+        except sqlite3.IntegrityError:
+            raise PlanRunActive(enquiry_id) from None
+        return cursor.lastrowid
+
+
+def touch_plan_run(conn: sqlite3.Connection, run_id: int, *, now: datetime) -> None:
+    """Mark a running plan run as alive (between its steps)."""
+    with transaction(conn):
+        conn.execute(
+            "UPDATE plan_runs SET updated_at = ? WHERE run_id = ? AND status = 'running'",
+            (timestamp(now), run_id),
+        )
+
+
+def finish_plan_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    outcome: Literal["completed", "stopped", "not_started"],
+    *,
+    now: datetime,
+) -> bool:
+    """Close a running plan run. Returns False if it was no longer running (taken over
+    as stale)."""
+    at = timestamp(now)
+    with transaction(conn):
+        cursor = conn.execute(
+            """UPDATE plan_runs SET status = 'finished', outcome = ?, updated_at = ?,
+                   finished_at = ? WHERE run_id = ? AND status = 'running'""",
+            (outcome, at, at, run_id),
+        )
+        return cursor.rowcount == 1
 
 
 def claim(

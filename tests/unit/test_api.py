@@ -342,7 +342,7 @@ def test_requests_with_extra_fields_or_wrong_types_are_refused(
     assert world.dump() == before
 
 
-def test_there_is_no_batch_or_automatic_operation(world: World) -> None:
+def test_the_only_state_changing_routes_are_single_actions_plans_and_sync(world: World) -> None:
     routes = {
         (method, route.path)
         for route in world.app().routes
@@ -357,6 +357,7 @@ def test_there_is_no_batch_or_automatic_operation(world: World) -> None:
         "/api/actions/{row_id}/reject",
         "/api/actions/{row_id}/retry",
         "/api/actions/{row_id}/revoke",
+        "/api/enquiries/{gmail_id}/plan/run",
         "/api/sync",
     ]
 

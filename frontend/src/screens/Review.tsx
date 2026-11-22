@@ -1,26 +1,36 @@
+import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import type { Enquiry } from "../api/client";
+import { ApiError, postJson, type Enquiry } from "../api/client";
 import { customerDetail, customerName, rowLine, subjectOf, timeLabel } from "../enquiries/model";
 import { priorityOf } from "../overview/model";
 import { useSync } from "../overview/useSync";
 import {
+  OPEN_STATUSES,
   actionStatus,
   actionTitle,
   blockWords,
   classificationWords,
   dateTime,
+  decisionError,
   duplicateWords,
   fieldLabel,
-  flagWords,
   intentWords,
   missingWords,
+  nextDecision,
   orderedFields,
+  partialOutcome,
   priorityExplanation,
+  quickChecks,
+  readableChanges,
+  recommendation,
+  risks,
   searchLabel,
   skipWords,
-  taskTarget,
+  stepLine,
+  stepTitle,
   type ActionDetail,
+  type Decision,
 } from "../review/model";
 import { useReviewData, type ActionLoad, type ReviewData } from "../review/useReviewData";
 import type { Reviewer } from "../reviewer";
@@ -28,6 +38,10 @@ import { TopBar } from "./TopBar";
 
 const PRIORITY_WORD = { high: "High priority", medium: "Medium priority", low: "Low priority" } as const;
 const CATEGORY_OF_STAGE = { to_decide: "", needs_attention: "?category=needs-attention", done: "?category=done" };
+const EYEBROW = { to_decide: "LeadOps is ready to", needs_attention: "Needs review", done: "Completed" };
+
+type Loaded = { row_id: number; detail: ActionDetail };
+const isLoaded = (load: ActionLoad): load is Loaded => "detail" in load;
 
 export function ReviewScreen({ reviewer, now = () => new Date() }: { reviewer: Reviewer; now?: () => Date }) {
   const { gmailId = "" } = useParams();
@@ -35,50 +49,136 @@ export function ReviewScreen({ reviewer, now = () => new Date() }: { reviewer: R
   const data = state.kind === "ready" ? state.data : null;
   const sync = useSync(reviewer.reviewerId, () => void reload(), null);
   const today = now();
+  const [busy, setBusy] = useState<Operation | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const back = `/enquiries${data ? CATEGORY_OF_STAGE[data.enquiry.stage] : ""}`;
+
+  const act: Act = async (operation, action) => {
+    setBusy(operation);
+    setNotice(null);
+    // While a plan runs, the stored state is read again so each step's progress shows.
+    const progress = operation === "plan" ? setInterval(() => void reload(true), PROGRESS_INTERVAL_MS) : null;
+    try {
+      if (operation === "plan") {
+        await postJson(`/api/enquiries/${encodeURIComponent(action.enquiry_id)}/plan/run`, {
+          reviewer_id: reviewer.reviewerId,
+          actions: planActions(data).map((item) => ({ row_id: item.row_id, payload_hash: item.payload_hash })),
+        });
+      } else {
+        const body =
+          operation === "reconcile"
+            ? { payload_hash: action.payload_hash }
+            : { payload_hash: action.payload_hash, reviewer_id: reviewer.reviewerId };
+        await postJson(`/api/actions/${action.row_id}/${operation}`, body);
+      }
+    } catch (error) {
+      const attempt = operation !== "reject" && operation !== "revoke";
+      setNotice(decisionError(error instanceof ApiError ? error.code : "unexpected_response", attempt));
+    } finally {
+      if (progress !== null) clearInterval(progress);
+      await reload(true);
+      setBusy(null);
+    }
+  };
+  const backLink = (
+    <Link to={back} className="back-link" aria-label="Back to Enquiries">
+      <span aria-hidden="true">←</span> Enquiries
+    </Link>
+  );
 
   return (
     <div className="workspace">
       <TopBar active="enquiries" runs={data?.runs ?? null} sync={sync.state} onSync={sync.start} now={today} />
       <main className="review">
-        <Link to={back} className="back-link" aria-label="Back to Enquiries">
-          <span aria-hidden="true">←</span> Enquiries
-        </Link>
-        {state.kind === "loading" && <p className="workspace-quiet">Loading this enquiry…</p>}
-        {state.kind === "not_found" && (
-          <div className="review-missing">
-            <h1 className="review-missing__title">We couldn't find this enquiry.</h1>
-            <p className="workspace-quiet">It may not have been read from Gmail yet. Nothing has been changed.</p>
+        {data ? (
+          <ReviewContent data={data} today={today} backLink={backLink} busy={busy} notice={notice} onAct={act} />
+        ) : (
+          <div className="review-body review-body--state">
+            {backLink}
+            {state.kind === "loading" && <p className="workspace-quiet">Loading this enquiry…</p>}
+            {state.kind === "not_found" && (
+              <div className="review-missing">
+                <h1 className="review-missing__title">We couldn't find this enquiry.</h1>
+                <p className="workspace-quiet">It may not have been read from Gmail yet. Nothing has been changed.</p>
+              </div>
+            )}
+            {state.kind === "error" && (
+              <div className="workspace-problem" role="alert">
+                <p>We couldn't load this enquiry.</p>
+                <button type="button" className="text-button" onClick={() => void reload()}>
+                  Try again
+                </button>
+              </div>
+            )}
           </div>
         )}
-        {state.kind === "error" && (
-          <div className="workspace-problem" role="alert">
-            <p>We couldn't load this enquiry.</p>
-            <button type="button" className="text-button" onClick={() => void reload()}>
-              Try again
-            </button>
-          </div>
-        )}
-        {data && <ReviewContent data={data} today={today} />}
       </main>
     </div>
   );
 }
 
-function ReviewContent({ data, today }: { data: ReviewData; today: Date }) {
+function ReviewContent({
+  data,
+  today,
+  backLink,
+  busy,
+  notice,
+  onAct,
+}: {
+  data: ReviewData;
+  today: Date;
+  backLink: ReactNode;
+  busy: Operation | null;
+  notice: string | null;
+  onAct: Act;
+}) {
   const { enquiry, actions } = data;
+  const current = actions.filter((load) => !isLoaded(load) || load.detail.status !== "superseded");
+  const failed = enquiry.processing_status === "failed";
+  const warnings = failed ? [] : risks(enquiry, current);
+  const open = current.some((load) => isLoaded(load) && OPEN_STATUSES.has(load.detail.status));
+  return (
+    <>
+      <Hero enquiry={enquiry} today={today} backLink={backLink} />
+      <div className="review-body">
+        {warnings.length > 0 && (
+          <section className="risk-strip" aria-labelledby="risk-heading">
+            <h2 id="risk-heading" className="risk-strip__title">
+              {open ? "Check before approving" : "Worth knowing"}
+            </h2>
+            <ul className="risk-strip__list">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <div className="review-grid">
+          <Recommendation enquiry={enquiry} current={current} busy={busy} notice={notice} onAct={onAct} />
+          <aside className="review-aside" aria-label="Checks and details">
+            {!failed && <QuickChecks enquiry={enquiry} />}
+            <div className="disclosures">
+              {failed ? <FailedDetails enquiry={enquiry} /> : <Details data={data} current={current} />}
+            </div>
+          </aside>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Hero({ enquiry, today, backLink }: { enquiry: Enquiry; today: Date; backLink: ReactNode }) {
   const priority = priorityOf(enquiry);
   const detail = customerDetail(enquiry);
   return (
-    <>
-      <header className="review-head">
-        <p className="review-head__customer">
-          {customerName(enquiry)}
-          {detail && <span className="review-head__detail"> · {detail}</span>}
-        </p>
-        <h1 className="review-head__title">{subjectOf(enquiry)}</h1>
-        <div className="review-head__meta">
-          {enquiry.received_at && <span>Received {timeLabel(enquiry.received_at, today)}</span>}
+    <header className="review-hero">
+      <div className="review-hero__inner">
+        {backLink}
+        <div className="review-hero__top">
+          <p className="review-hero__customer">
+            {customerName(enquiry)}
+            {detail && <span className="review-hero__detail"> · {detail}</span>}
+          </p>
           {priority && (
             <span className={`priority-tag priority-tag--${priority}`}>
               <span className="priority-tag__dot" aria-hidden="true" />
@@ -86,263 +186,511 @@ function ReviewContent({ data, today }: { data: ReviewData; today: Date }) {
             </span>
           )}
         </div>
-        <div className={`where-it-stands where-it-stands--${enquiry.stage}`}>
-          <p className="where-it-stands__label">Where it stands</p>
-          <p className="where-it-stands__text">{rowLine(enquiry)}</p>
-        </div>
-      </header>
-
-      <div className="review-columns">
-        <div className="review-context">
-          {enquiry.processing_status === "failed" ? <FailedProcessing enquiry={enquiry} /> : <Findings data={data} />}
-        </div>
-        <section className="review-changes" aria-labelledby="changes-heading">
-          <h2 id="changes-heading" className="review-section-title">
-            Proposed changes in Salesforce
-          </h2>
-          <ProposedChanges enquiry={enquiry} actions={actions} />
-        </section>
+        <h1 className="review-hero__title">{subjectOf(enquiry)}</h1>
+        {enquiry.received_at && <p className="review-hero__meta">Received {timeLabel(enquiry.received_at, today)}</p>}
       </div>
-    </>
+    </header>
   );
 }
 
-function FailedProcessing({ enquiry }: { enquiry: Enquiry }) {
+function Recommendation({
+  enquiry,
+  current,
+  busy,
+  notice,
+  onAct,
+}: {
+  enquiry: Enquiry;
+  current: ActionLoad[];
+  busy: Operation | null;
+  notice: string | null;
+  onAct: Act;
+}) {
+  const loaded = current.filter(isLoaded).map((load) => load.detail);
+  const ready = enquiry.stage === "to_decide" ? recommendation(enquiry, loaded) : null;
+  // An action being added is ordinary progress, not a problem, even though the stage
+  // lists it under needs attention.
+  const inProgress = enquiry.next_step === "adding_in_progress";
+  const tone = inProgress ? "to_decide" : enquiry.stage;
+  const steps = new Map(current.map((load, index) => [load.row_id, index + 1]));
+  const open = loaded.filter((action) => OPEN_STATUSES.has(action.status));
+  const failed = enquiry.processing_status === "failed";
+  const decision: Decision | null = nextDecision(enquiry, loaded);
   return (
-    <section className="review-block" aria-labelledby="failed-heading">
-      <h2 id="failed-heading" className="review-section-title">
-        LeadOps couldn't process this enquiry
-      </h2>
-      <p className="review-text">
-        {enquiry.attempts >= 3
-          ? `It was tried ${enquiry.attempts} times without success. Please read it in Gmail yourself.`
-          : `It was tried ${enquiry.attempts === 1 ? "once" : `${enquiry.attempts} times`}. LeadOps will try again at the next sync.`}
-      </p>
-      <dl className="facts">
-        {enquiry.sender && <Fact label="From" value={enquiry.sender} />}
-        {enquiry.received_at && <Fact label="Received" value={dateTime(enquiry.received_at)} />}
-      </dl>
-      <TechnicalDetails items={[["What went wrong", enquiry.error_code ?? ""], ["Gmail message", enquiry.gmail_id]]} />
+    <section className={`recommendation recommendation--${tone}`} aria-labelledby="recommendation-heading">
+      {ready ? (
+        <h2 id="recommendation-heading" className="recommendation__eyebrow">
+          <Sparkle className="recommendation__sparkle" />
+          {EYEBROW.to_decide}
+        </h2>
+      ) : (
+        <>
+          <p className="recommendation__eyebrow">{inProgress ? "In progress" : EYEBROW[enquiry.stage]}</p>
+          <h2 id="recommendation-heading" className="recommendation__title">
+            {rowLine(enquiry)}
+          </h2>
+        </>
+      )}
+
+      {failed && (
+        <p className="recommendation__text">
+          {enquiry.attempts >= 3
+            ? `Tried ${enquiry.attempts} times without success.`
+            : `Tried ${enquiry.attempts === 1 ? "once" : `${enquiry.attempts} times`} so far.`}
+        </p>
+      )}
+      {!failed && current.length === 0 && <NothingPrepared enquiry={enquiry} />}
+
+      {current.length > 0 && (
+        <ol className={current.length === 1 ? "steps steps--single" : "steps"}>
+          {current.map((load) => (
+            <li key={load.row_id}>
+              {isLoaded(load) ? (
+                <Step
+                  enquiry={enquiry}
+                  actions={loaded}
+                  action={load.detail}
+                  step={current.length === 1 ? null : (steps.get(load.row_id) ?? 0)}
+                />
+              ) : (
+                <ProblemStep step={current.length === 1 ? null : (steps.get(load.row_id) ?? 0)} code={load.problem} />
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {loaded.length > 0 && <ExactChanges enquiry={enquiry} actions={loaded} />}
+
+      {decision && (
+        <DecisionFooter
+          key={`${decision.action.row_id}:${decision.kind}`}
+          enquiry={enquiry}
+          current={loaded}
+          decision={decision}
+          allOpen={open.length === current.length}
+          busy={busy}
+          notice={notice}
+          onAct={onAct}
+        />
+      )}
     </section>
   );
 }
 
-function Findings({ data }: { data: ReviewData }) {
+type Operation = "plan" | "reject" | "revoke" | "execute" | "retry" | "reconcile";
+
+const PROGRESS_INTERVAL_MS = 1000;
+
+/** Every open action of the enquiry, as displayed: one plan request approves and runs
+ * exactly these; the API refuses anything else. */
+function planActions(data: ReviewData | null): ActionDetail[] {
+  if (!data) return [];
+  return data.actions
+    .filter(isLoaded)
+    .map((load) => load.detail)
+    .filter((action) => action.status === "proposed" || action.status === "expired");
+}
+
+/** One request for one action: the person's explicit move. */
+type Act = (operation: Operation, action: ActionDetail) => Promise<void>;
+
+interface DecisionProps {
+  enquiry: Enquiry;
+  current: ActionDetail[];
+  decision: Decision;
+  allOpen: boolean;
+  busy: Operation | null;
+  notice: string | null;
+  onAct: Act;
+}
+
+/** The decision this page asks for, one action at a time. Approving and letting LeadOps
+ * proceed are separate requests; nothing follows on automatically. */
+function DecisionFooter({ enquiry, current, decision, allOpen, busy, notice, onAct }: DecisionProps) {
+  const [confirming, setConfirming] = useState(false);
+  const { action, step, kind } = decision;
+  const partial = partialOutcome(enquiry, current, decision);
+  const problem = kind === "retry" || kind === "reconcile" || kind === "blocked";
+  const disabled = busy !== null;
+  let title: string;
+  let text: string;
+  const running = busy === "plan";
+  let primary: { label: string; working: string; operation: Operation } | null = null;
+  let secondary: { label: string; operation: Operation | "confirm_decline" } | null = null;
+
+  switch (kind) {
+    case "approve":
+      title = "Ready for your approval";
+      text = decision.again
+        ? "The earlier approval expired. Approve it again to continue."
+        : allOpen
+          ? "No Salesforce changes have been made."
+          : "The remaining changes have not been made.";
+      primary = { label: "Approve & let LeadOps handle it", working: "LeadOps is working…", operation: "plan" };
+      secondary = { label: "Decline", operation: "confirm_decline" };
+      break;
+    case "decline_only":
+      title = `Step ${step} can't go ahead`;
+      text = "The new lead was declined, so this follow-up task can't be created.";
+      secondary = { label: `Decline step ${step}`, operation: "confirm_decline" };
+      break;
+    case "proceed": {
+      const grant = action.grant;
+      const approval = `Approved by ${grant?.authorizer_id ?? "a person"}${grant ? `, valid until ${dateTime(grant.expires_at)}` : ""}.`;
+      title = action.status === "retry_allowed" ? `Step ${step} can be tried again` : `Step ${step} approved`;
+      text =
+        action.status === "retry_allowed"
+          ? `Salesforce has no record of it, so nothing was added. ${approval}`
+          : `${approval} LeadOps makes this change in Salesforce when you say so.`;
+      primary = { label: "Let LeadOps proceed", working: "LeadOps is working…", operation: "execute" };
+      secondary = { label: "Withdraw approval", operation: "revoke" };
+      break;
+    }
+    case "retry":
+      title = `Step ${step} wasn't added`;
+      text =
+        action.status === "not_sent"
+          ? "It wasn't sent to Salesforce, so nothing was added. You can try again."
+          : "Salesforce didn't accept it this time, so nothing was added. You can try again.";
+      primary = { label: "Try again", working: "LeadOps is working…", operation: "retry" };
+      break;
+    case "reconcile":
+      title = `Step ${step} needs checking`;
+      text =
+        action.status === "outcome_unknown"
+          ? "LeadOps couldn't confirm whether it was saved. It will look it up in Salesforce before anything else."
+          : "Salesforce says a record with this reference may already exist. LeadOps will look it up before anything else.";
+      primary = { label: "Check Salesforce", working: "Checking Salesforce…", operation: "reconcile" };
+      break;
+    case "in_progress":
+      title = "LeadOps is working";
+      text = "LeadOps is making this change in Salesforce. Reload the page in a moment to see the result.";
+      break;
+    case "blocked":
+      title = `Step ${step} couldn't be completed`;
+      text =
+        action.status === "needs_review"
+          ? "Something in Salesforce doesn't match what LeadOps expected. Please look at it in Salesforce; LeadOps won't retry it."
+          : "Salesforce didn't accept it. Nothing was added, and LeadOps won't retry it.";
+      break;
+  }
+
+  if (running) {
+    title = "LeadOps is handling it";
+    text = "Adding the changes to Salesforce, one step at a time. Each step shows its result here.";
+  }
+
+  return (
+    <div className={problem ? "approval-area approval-area--problem" : "approval-area"}>
+      <div className="approval-area__text-block" aria-live="polite">
+        <h3 className="approval-area__title">{title}</h3>
+        {partial && <p className="approval-area__partial">{partial}</p>}
+        <p className="approval-area__text">{text}</p>
+        {notice && (
+          <p className="approval-area__notice" role="alert">
+            {notice}
+          </p>
+        )}
+      </div>
+      <div className="approval-area__action">
+        {confirming ? (
+          <div className="decline-confirm" role="group" aria-label="Confirm declining">
+            <span className="decline-confirm__question">Decline this step?</span>
+            <button
+              type="button"
+              className="text-action text-action--danger"
+              disabled={disabled}
+              onClick={() => void onAct("reject", action).then(() => setConfirming(false))}
+            >
+              Yes, decline
+            </button>
+            <button type="button" className="text-action" disabled={disabled} onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <>
+            {primary && (
+              <button
+                type="button"
+                className="approve-button"
+                disabled={disabled}
+                onClick={() => void onAct(primary.operation, action)}
+              >
+                {busy === primary.operation ? primary.working : primary.label}
+              </button>
+            )}
+            {secondary && !running && (
+              <button
+                type="button"
+                className="text-action"
+                disabled={disabled}
+                onClick={() =>
+                  secondary.operation === "confirm_decline" ? setConfirming(true) : void onAct(secondary.operation, action)
+                }
+              >
+                {secondary.label}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NothingPrepared({ enquiry }: { enquiry: Enquiry }) {
+  const reasons = skipWords(enquiry);
+  return (
+    <div className="nothing-prepared">
+      <p className="recommendation__text">LeadOps didn't prepare any change for this enquiry.</p>
+      {reasons.length > 0 && (
+        <ul className="nothing-prepared__reasons">
+          {reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Step({
+  enquiry,
+  actions,
+  action,
+  step,
+}: {
+  enquiry: Enquiry;
+  actions: ActionDetail[];
+  action: ActionDetail;
+  step: number | null;
+}) {
+  const open = OPEN_STATUSES.has(action.status);
+  const status = actionStatus(action);
+  return (
+    <article className={step === null ? "step step--single" : "step"} aria-labelledby={`step-${action.row_id}`}>
+      {step !== null && (
+        <span className="step__number" aria-hidden="true">
+          {step}
+        </span>
+      )}
+      <div className="step__body">
+        <h3 id={`step-${action.row_id}`} className="step__title">
+          {stepTitle(enquiry, actions, action)}
+        </h3>
+        <p className="step__summary">{stepLine(enquiry, actions, action)}</p>
+        {action.dependency?.status === "rejected" && action.status !== "rejected" && (
+          <p className="step__meta step__meta--problem">Can't be created, because the new lead was declined.</p>
+        )}
+        {!open && (
+          <p className={`step-status step-status--${status.tone}`}>
+            <span className="step-status__dot" aria-hidden="true" />
+            {status.text}
+          </p>
+        )}
+        {!open && action.grant && <p className="step__meta">Approved by {action.grant.authorizer_id}.</p>}
+      </div>
+    </article>
+  );
+}
+
+/** Every change LeadOps would make, in plain words. Technical keys are in Technical details. */
+function ExactChanges({ enquiry, actions }: { enquiry: Enquiry; actions: ActionDetail[] }) {
+  const grouped = actions.length > 1;
+  return (
+    <details className="exact">
+      <summary className="exact__summary">View exactly what LeadOps will change</summary>
+      <div className="exact__groups">
+        {actions.map((action) => (
+          <section key={action.row_id} className="exact__group" aria-label={actionTitle(action)}>
+            {grouped && <h4 className="exact__heading">{action.sobject === "Lead" ? "New lead" : "Follow-up task"}</h4>}
+            <dl className="exact__list">
+              {readableChanges(enquiry, actions, action).map((row) => (
+                <div key={row.label} className="exact__row">
+                  <dt>{row.label}</dt>
+                  <dd>{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/** A small four-point sparkle marking AI assistance. */
+function Sparkle({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M8 0.5c.4 3.6 2.4 5.6 7 6.5v2c-4.6.9-6.6 2.9-7 6.5h-.1c-.4-3.6-2.4-5.6-7-6.5V7c4.6-.9 6.6-2.9 7-6.5z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ProblemStep({ step, code }: { step: number | null; code: string }) {
+  return (
+    <article className={step === null ? "step step--problem step--single" : "step step--problem"}>
+      {step !== null && (
+        <span className="step__number" aria-hidden="true">
+          {step}
+        </span>
+      )}
+      <div className="step__body">
+        <h3 className="step__title">This change can't be shown</h3>
+        <p className="step__summary">
+          {code === "integrity_failure"
+            ? "It failed LeadOps' safety check, so it can't be shown or approved. Nothing will be sent to Salesforce."
+            : "It couldn't be loaded. Nothing has been changed."}
+        </p>
+      </div>
+    </article>
+  );
+}
+
+function QuickChecks({ enquiry }: { enquiry: Enquiry }) {
+  return (
+    <section className="quick-checks" aria-labelledby="checks-heading">
+      <h2 id="checks-heading" className="quick-checks__title">
+        Quick checks
+      </h2>
+      <ul className="quick-checks__list">
+        {quickChecks(enquiry).map((check) => (
+          <li key={check.topic} className={`check check--${check.tone}`}>
+            <span className="check__dot" aria-hidden="true" />
+            <span className="check__text">
+              <span className="check__title">{check.title}</span>
+              {check.detail && <span className="check__detail">{check.detail}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Disclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="disclosure">
+      <summary className="disclosure__summary">{title}</summary>
+      <div className="disclosure__body">{children}</div>
+    </details>
+  );
+}
+
+function Details({ data, current }: { data: ReviewData; current: ActionLoad[] }) {
   const { enquiry } = data;
+  const blocked = enquiry.extraction_status !== "ok";
   const classification = classificationWords(enquiry);
   const missing = missingWords(enquiry);
   const duplicates = duplicateWords(enquiry.duplicate_status, enquiry.duplicate_reason);
-  const basis = data.actions.find((load): load is { row_id: number; detail: ActionDetail } => "detail" in load)?.detail;
-  const blocked = enquiry.extraction_status !== "ok";
+  const loaded = current.filter(isLoaded).map((load) => load.detail);
+  const basis = loaded[0];
   return (
     <>
-      <section className="review-block" aria-labelledby="enquiry-heading">
-        <h2 id="enquiry-heading" className="review-section-title">
-          The enquiry
-        </h2>
-        <dl className="facts">
-          {enquiry.sender && <Fact label="From" value={enquiry.sender} />}
-          {enquiry.received_at && <Fact label="Received" value={dateTime(enquiry.received_at)} />}
-          {enquiry.subject && <Fact label="Subject" value={enquiry.subject} />}
-        </dl>
-        {enquiry.summary && (
-          <figure className="ai-summary">
-            <figcaption className="ai-label">Summary written by AI</figcaption>
-            <blockquote className="ai-summary__text">{enquiry.summary}</blockquote>
-          </figure>
-        )}
-        <p className="review-footnote">LeadOps keeps only this summary. The full email stays in Gmail.</p>
-      </section>
-
-      <section className="review-block" aria-labelledby="ai-heading">
-        <h2 id="ai-heading" className="review-section-title">
-          What the AI read from the email
-        </h2>
+      <Disclosure title="What the AI read from the email">
         {blocked ? (
-          <p className="review-text">{blockWords(enquiry.block_reason)} Please read it in Gmail yourself.</p>
+          <p>{blockWords(enquiry.block_reason)}</p>
         ) : (
           <dl className="facts">
+            {enquiry.summary && <Fact label="Summary" value={enquiry.summary} />}
             <Fact label="Contact" value={enquiry.contact_name} />
             <Fact label="Company" value={enquiry.company} />
             <Fact label="Request" value={intentWords(enquiry.intent)} />
           </dl>
         )}
-      </section>
+        <dl className="facts">
+          {enquiry.sender && <Fact label="From" value={enquiry.sender} />}
+          {enquiry.received_at && <Fact label="Received" value={dateTime(enquiry.received_at)} />}
+        </dl>
+        <p className="disclosure__note">LeadOps keeps only the summary. The full email stays in Gmail.</p>
+      </Disclosure>
 
       {!blocked && (
-        <section className="review-block" aria-labelledby="rules-heading">
-          <h2 id="rules-heading" className="review-section-title">
-            What your rules decided
-          </h2>
-          <p className="review-footnote review-footnote--top">
-            Decided by LeadOps' fixed rules and your business profile, not by the AI.
-          </p>
+        <Disclosure title="Why this assessment and priority">
           <dl className="facts">
-            {classification && (
-              <Fact label="Assessment" value={classification.title} note={classification.reason} />
-            )}
+            {classification && <Fact label="Assessment" value={classification.title} note={classification.reason} />}
             <Fact
               label="Your services"
               value={enquiry.services.length ? enquiry.services.join(", ") : "None of your services matched"}
             />
             {missing.length > 0 && <Fact label="Missing" value={missing.join(", ")} />}
             {enquiry.priority && (
-              <Fact
-                label="Priority"
-                value={PRIORITY_WORD[priorityOf(enquiry) ?? "medium"]}
-                note={priorityExplanation(enquiry)}
-              />
+              <Fact label="Priority" value={PRIORITY_WORD[priorityOf(enquiry) ?? "medium"]} note={priorityExplanation(enquiry)} />
             )}
           </dl>
-        </section>
+          <p className="disclosure__note">Decided by fixed rules and your business profile, not by the AI.</p>
+        </Disclosure>
       )}
 
       {!blocked && enquiry.classification !== "not_a_lead" && (
-        <section className="review-block" aria-labelledby="crm-heading">
-          <h2 id="crm-heading" className="review-section-title">
-            Existing customer check
-          </h2>
-          <p className={`check-result check-result--${enquiry.duplicate_status ?? "none"}`}>{duplicates.title}</p>
-          {duplicates.reason && <p className="review-text">{duplicates.reason}</p>}
+        <Disclosure title="How Salesforce was searched">
+          <p className="disclosure__lead">{duplicates.title}</p>
+          {duplicates.reason && <p>{duplicates.reason}</p>}
           {basis ? (
             <>
-              <p className="review-label">Searched Salesforce for</p>
-              <ul className="searches">
+              <dl className="facts">
                 {basis.searches.map((search) => (
-                  <li key={`${search.criterion}:${search.value}`}>
-                    <span className="searches__label">{searchLabel(search.criterion)}</span>
-                    <span className="searches__value">{search.value}</span>
-                  </li>
+                  <Fact key={`${search.criterion}:${search.value}`} label={searchLabel(search.criterion)} value={search.value} />
                 ))}
-              </ul>
-              <p className="review-footnote">These searches run again just before anything is added.</p>
-              {basis.candidate_ids.length > 0 && (
-                <TechnicalDetails
-                  items={basis.candidate_ids.map((id, index) => [`Matching record ${index + 1}`, id] as [string, string])}
-                />
-              )}
+                {basis.candidate_ids.map((id, index) => (
+                  <Fact key={id} label={`Matching record ${index + 1}`} value={id} />
+                ))}
+              </dl>
+              <p className="disclosure__note">The searches run again just before anything is added.</p>
             </>
           ) : (
-            <p className="review-footnote">
-              LeadOps keeps the search details only with a prepared change, and none was prepared here.
-            </p>
+            <p className="disclosure__note">The search details are kept only with a prepared change, and none was prepared.</p>
           )}
-        </section>
+        </Disclosure>
       )}
+
+      <Disclosure title="Technical details">
+        <dl className="facts facts--technical">
+          <Fact label="Gmail message" value={enquiry.gmail_id} />
+          {loaded.map((action) => (
+            <TechnicalStep key={action.row_id} action={action} />
+          ))}
+        </dl>
+      </Disclosure>
     </>
   );
 }
 
-function ProposedChanges({ enquiry, actions }: { enquiry: Enquiry; actions: ActionLoad[] }) {
-  const current = actions.filter((load) => !("detail" in load) || load.detail.status !== "superseded");
-  if (current.length === 0) {
-    const reasons = skipWords(enquiry);
-    return (
-      <div className="no-changes">
-        <p className="review-text">LeadOps didn't prepare any change for this enquiry.</p>
-        {reasons.length > 0 && (
-          <ul className="no-changes__reasons">
-            {reasons.map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
-          </ul>
-        )}
-      </div>
-    );
-  }
-  const steps = new Map(current.map((load, index) => [load.row_id, index + 1]));
+function TechnicalStep({ action }: { action: ActionDetail }) {
+  const prefix = `${actionTitle(action)} ·`;
   return (
     <>
-      <p className="review-text review-text--intro">
-        {current.length === 1 ? "LeadOps prepared one change." : `LeadOps prepared ${current.length} changes.`} Nothing
-        is added to Salesforce until you approve it.
-      </p>
-      <p className="review-only">Approving isn't available in this version yet. This screen is for reviewing.</p>
-      <ol className="steps">
-        {current.map((load) => (
-          <li key={load.row_id}>
-            {"detail" in load ? (
-              <StepCard action={load.detail} step={steps.get(load.row_id) ?? 0} steps={steps} />
-            ) : (
-              <ProblemCard step={steps.get(load.row_id) ?? 0} code={load.problem} />
-            )}
-          </li>
-        ))}
-      </ol>
+      <Fact label={`${prefix} Salesforce object`} value={action.sobject} />
+      <Fact label={`${prefix} action`} value={`${action.row_id} (version ${action.version}), attempts ${action.attempts}`} />
+      {action.who?.record_id && <Fact label={`${prefix} linked record`} value={action.who.record_id} />}
+      {action.allow_duplicate_save !== null && (
+        <Fact
+          label={`${prefix} duplicate rule`}
+          value={action.allow_duplicate_save ? "may be overridden" : "is respected"}
+        />
+      )}
+      {action.external_id && <Fact label={`${prefix} Salesforce record`} value={action.external_id} />}
+      {orderedFields(action).map((item) => (
+        <Fact key={item.name} label={`${prefix} ${fieldLabel(action.sobject, item.name)} (${item.name})`} value={item.value} />
+      ))}
+      <Fact label={`${prefix} payload hash`} value={action.payload_hash} />
     </>
   );
 }
 
-function StepCard({ action, step, steps }: { action: ActionDetail; step: number; steps: Map<number, number> }) {
-  const status = actionStatus(action);
-  const target = taskTarget(action, steps);
-  const dependency = action.dependency;
-  const dependencyStep = dependency ? steps.get(dependency.row_id) : undefined;
+function FailedDetails({ enquiry }: { enquiry: Enquiry }) {
   return (
-    <article className="step" aria-labelledby={`step-${action.row_id}`}>
-      <p className="step__number">Step {step}</p>
-      <h3 id={`step-${action.row_id}`} className="step__title">
-        {actionTitle(action)}
-      </h3>
-      <p className={`step-status step-status--${status.tone}`}>
-        <span className="step-status__dot" aria-hidden="true" />
-        {status.text}
-      </p>
-      <p className="review-footnote">Creates one new record in Salesforce. It never changes an existing one.</p>
-
-      <dl className="fields">
-        {target && <Fact label="For" value={target} />}
-        {orderedFields(action).map((field) => (
-          <Fact key={field.name} label={fieldLabel(action.sobject, field.name)} value={field.value} />
-        ))}
+    <Disclosure title="Technical details">
+      <dl className="facts facts--technical">
+        {enquiry.sender && <Fact label="From" value={enquiry.sender} />}
+        {enquiry.received_at && <Fact label="Received" value={dateTime(enquiry.received_at)} />}
+        <Fact label="What went wrong" value={enquiry.error_code} />
+        <Fact label="Gmail message" value={enquiry.gmail_id} />
       </dl>
-
-      {action.review_flags.map((flag) => (
-        <p key={flag} className="flag">
-          {flagWords(flag)}
-        </p>
-      ))}
-      {dependency && dependency.status !== "succeeded" && (
-        <p className="review-footnote">
-          Runs only after step {dependencyStep ?? "?"} ({dependency.kind === "crm.create_lead" ? "the new lead" : "the earlier change"})
-          has been added.
-        </p>
-      )}
-      {action.grant && (
-        <p className="review-footnote">
-          Approved by {action.grant.authorizer_id}, valid until {dateTime(action.grant.expires_at)}.
-        </p>
-      )}
-
-      <TechnicalDetails
-        items={[
-          ["Salesforce object", action.sobject],
-          ...orderedFields(action).map((field) => [`Field: ${fieldLabel(action.sobject, field.name)}`, field.name] as [string, string]),
-          ...(action.who?.record_id ? [["Linked record", action.who.record_id] as [string, string]] : []),
-          ...(action.allow_duplicate_save !== null
-            ? [["Salesforce duplicate rule", action.allow_duplicate_save ? "may be overridden" : "is respected"] as [string, string]]
-            : []),
-          ["Attempts", String(action.attempts)],
-          ...(action.external_id ? [["Salesforce record", action.external_id] as [string, string]] : []),
-          ["Action", `${action.row_id} (version ${action.version})`],
-          ["Payload hash", action.payload_hash],
-        ]}
-      />
-    </article>
-  );
-}
-
-function ProblemCard({ step, code }: { step: number; code: string }) {
-  return (
-    <article className="step step--problem">
-      <p className="step__number">Step {step}</p>
-      <h3 className="step__title">This change can't be shown</h3>
-      <p className="review-text">
-        {code === "integrity_failure"
-          ? "It failed LeadOps' safety check, so it can't be shown or approved. Nothing will be sent to Salesforce."
-          : "It couldn't be loaded. Nothing has been changed."}
-      </p>
-    </article>
+    </Disclosure>
   );
 }
 
@@ -355,21 +703,5 @@ function Fact({ label, value, note }: { label: string; value: string | null; not
         {note && <span className="fact__note">{note}</span>}
       </dd>
     </div>
-  );
-}
-
-function TechnicalDetails({ items }: { items: [string, string][] }) {
-  return (
-    <details className="technical">
-      <summary className="technical__summary">Technical details</summary>
-      <dl className="technical__list">
-        {items.map(([label, value]) => (
-          <div key={label} className="technical__item">
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </details>
   );
 }

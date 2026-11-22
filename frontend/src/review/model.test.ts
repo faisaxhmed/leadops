@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import { enquiry } from "../test/factories";
-import { detail } from "../test/reviewFactories";
+import { detail, taskDetail } from "../test/reviewFactories";
 import {
   actionStatus,
   classificationWords,
   duplicateWords,
+  quickChecks,
   intentWords,
+  nextDecision,
   orderedFields,
+  partialOutcome,
   priorityExplanation,
+  recommendation,
+  risks,
   skipWords,
+  stepLine,
+  stepSummary,
+  stepTitle,
   taskTarget,
 } from "./model";
 
@@ -122,5 +130,155 @@ describe("proposed changes", () => {
       taskTarget(detail({ sobject: "Task", who: { record_id: "003xx", lead_key: null, lead_action_row: null } }), steps),
     ).toBe("Their existing record in Salesforce");
     expect(taskTarget(detail(), steps)).toBeNull();
+  });
+});
+
+describe("decision-first summaries", () => {
+  const person = enquiry({ contact_name: "Emma Larsen" });
+
+  it("says what LeadOps is ready to do, from the changes still waiting", () => {
+    expect(recommendation(person, [detail(), taskDetail()])).toBe("Add Emma to Salesforce and create a follow-up task.");
+    expect(recommendation(person, [detail()])).toBe("Add Emma to Salesforce.");
+    expect(recommendation(person, [detail({ status: "succeeded" }), taskDetail()])).toBe("Create a follow-up task for Emma.");
+    const onRecord = taskDetail({ who: { record_id: "003X", lead_key: null, lead_action_row: null }, dependency: null });
+    expect(recommendation(person, [onRecord])).toBe("Create a follow-up task for Emma.");
+    expect(recommendation(person, [detail({ status: "rejected" }), taskDetail({ status: "succeeded" })])).toBeNull();
+    expect(recommendation(enquiry({ contact_name: null }), [detail()])).toBe("Add Sigrid to Salesforce.");
+  });
+
+  it("names each step as work LeadOps does, in the customer's terms", () => {
+    const actions = [detail(), taskDetail()];
+    expect(stepTitle(person, actions, detail())).toBe("Add Emma to Salesforce");
+    expect(stepLine(person, actions, detail())).toBe("Sigrid Testdal · Nordlys Testkontor AS");
+    expect(stepTitle(person, actions, taskDetail())).toBe("Create a follow-up task");
+    expect(stepLine(person, actions, taskDetail())).toBe("For Emma's new lead record");
+    const onRecord = taskDetail({ who: { record_id: "003X", lead_key: null, lead_action_row: null } });
+    expect(stepLine(person, [onRecord], onRecord)).toBe("For Emma's existing Salesforce record");
+    expect(stepSummary(taskDetail())).toBe("“Follow up on enquiry: Office cleaning”");
+  });
+
+  it("words the customer check plainly and marks only uncertain results as risks", () => {
+    expect(quickChecks(enquiry({ duplicate_status: "no_match" }))[0]).toEqual({
+      topic: "customer",
+      title: "New customer",
+      detail: "No matching record found in Salesforce",
+      tone: "ok",
+    });
+    expect(quickChecks(enquiry({ duplicate_status: "exact_match" }))[0]?.title).toBe("Existing customer");
+    for (const [status, title] of [
+      ["possible_match", "Possible existing customer"],
+      ["ambiguous", "Unclear customer match"],
+      ["incomplete_search", "Customer check incomplete"],
+      ["lookup_failed", "Customer check failed"],
+    ]) {
+      const check = quickChecks(enquiry({ duplicate_status: status }))[0]!;
+      expect([check.title, check.tone]).toEqual([title, "risk"]);
+    }
+  });
+
+  it("claims fit and urgency only from stored evidence", () => {
+    const fit = (overrides: Parameters<typeof enquiry>[0]) =>
+      quickChecks(enquiry(overrides)).find((check) => check.topic === "fit");
+    const priority = (overrides: Parameters<typeof enquiry>[0]) =>
+      quickChecks(enquiry(overrides)).find((check) => check.topic === "priority");
+    expect(fit({ classification: "qualified", services: ["Office cleaning"] })).toMatchObject({
+      title: "Good fit",
+      detail: "Matches the services you offer: office cleaning",
+    });
+    expect(fit({ classification: "needs_clarification", missing: ["company"] })).toMatchObject({
+      title: "Details missing",
+      detail: "Missing: their company name",
+      tone: "risk",
+    });
+    expect(fit({ classification: "manual_review" })?.title).toBe("Needs your judgement");
+    expect(
+      priority({ priority: "high", priority_reason: "urgent_relevant_enquiry", urgency_reason: "within_days", urgency_days: 3 }),
+    ).toMatchObject({ title: "High priority", detail: "Needed within 3 days" });
+    expect(priority({ priority: "high", priority_reason: "urgent_relevant_enquiry", urgency_reason: "urgent_phrase", urgency_phrase: "asap" }))
+      .toMatchObject({ detail: "Customer says “asap”" });
+    expect(priority({ priority: "low", priority_reason: "service_fit_uncertain", service_fit: "out_of_scope" })?.detail).toBe(
+      "Asks for something you don't offer",
+    );
+    expect(priority({ priority: "medium", priority_reason: null })).toMatchObject({ title: "Medium priority", detail: null });
+    expect(priority({ priority: null })).toBeUndefined();
+    expect(quickChecks(enquiry({ extraction_status: "blocked" }))).toEqual([
+      { topic: "fit", title: "Couldn't be read", detail: "The AI couldn't read this email.", tone: "risk" },
+    ]);
+  });
+
+  it("lists every risk a person should see before deciding", () => {
+    const risky = enquiry({
+      duplicate_status: "ambiguous",
+      duplicate_reason: "email_match_company_conflict",
+      classification_reason: "conflict_service_scope",
+      missing: ["company"],
+    });
+    expect(risks(risky, [{ detail: detail() }, { problem: "integrity_failure" }])).toEqual([
+      "More than one possible customer. The email address matches a record that belongs to a different company.",
+      "It mentions both services you offer and ones you don't.",
+      "Missing from the enquiry: their company name.",
+      "Step 1: The first and last name were split automatically. Check they're right.",
+      "Step 2 failed LeadOps' safety check and can't be shown or approved.",
+    ]);
+  });
+
+  it("lists no risk for a clean enquiry or for flags on finished changes", () => {
+    const clean = enquiry({ duplicate_status: "no_match", missing: [] });
+    expect(risks(clean, [{ detail: detail({ status: "succeeded" }) }])).toEqual([]);
+    expect(risks(enquiry({ duplicate_status: "exact_match", missing: [] }), [])).toEqual([]);
+  });
+
+  it("names a failed lookup and an unreadable email as risks", () => {
+    expect(risks(enquiry({ duplicate_status: "lookup_failed", duplicate_reason: "search_failed", missing: [] }), [])).toEqual([
+      "The check failed. Salesforce could not be searched at the time.",
+    ]);
+    expect(risks(enquiry({ extraction_status: "blocked", block_reason: "refusal", duplicate_status: null, missing: [] }), [])[0]).toBe(
+      "The AI declined to read this email. Please read it in Gmail yourself.",
+    );
+  });
+});
+
+describe("the next decision", () => {
+  const grant = { authorizer_id: "faisa", interface: "dashboard", created_at: "2026-11-21T19:00:00Z", expires_at: "2026-11-22T19:00:00Z" };
+  const lead = detail();
+  const task = taskDetail();
+  const on = (next_step: string, next_row_id: number, actions = [lead, task]) =>
+    nextDecision(enquiry({ next_step, next_row_id }), actions);
+
+  it("follows the API's next step, one action at a time", () => {
+    expect(on("approve", 1)).toMatchObject({ kind: "approve", step: 1, again: false, action: { row_id: 1 } });
+    expect(on("approve_again", 1)).toMatchObject({ kind: "approve", again: true });
+    expect(on("add_to_salesforce", 1, [detail({ status: "approved", grant }), task])).toMatchObject({ kind: "proceed", step: 1 });
+    expect(on("try_again", 1, [detail({ status: "retry_allowed", grant }), task])?.kind).toBe("proceed");
+    expect(on("try_again", 1, [detail({ status: "retry_allowed" }), task])).toMatchObject({ kind: "approve", again: true });
+    expect(on("retry_possible", 1)?.kind).toBe("retry");
+    expect(on("check_salesforce", 1)?.kind).toBe("reconcile");
+    expect(on("adding_in_progress", 1)?.kind).toBe("in_progress");
+    expect(on("not_added", 1)?.kind).toBe("blocked");
+    expect(on("review_in_salesforce", 1)?.kind).toBe("blocked");
+    expect(on("check_possible_match", 1)).toBeNull();
+    expect(nextDecision(enquiry({ next_step: null, next_row_id: null }), [lead, task])).toBeNull();
+  });
+
+  it("never offers to approve or run a task whose lead was declined or isn't added yet", () => {
+    const declined = taskDetail({ dependency: { ...task.dependency!, status: "rejected" } });
+    expect(on("approve", 2, [detail({ status: "rejected" }), declined])).toMatchObject({ kind: "decline_only", step: 2 });
+    expect(on("add_to_salesforce", 2, [detail({ status: "rejected" }), declined])?.kind).toBe("decline_only");
+    expect(on("add_to_salesforce", 2, [lead, taskDetail({ status: "approved", grant })])).toBeNull();
+  });
+
+  it("states a partial outcome only when the lead was really added", () => {
+    const added = detail({ status: "succeeded" });
+    const person = enquiry({ contact_name: "Emma Larsen", next_step: "retry_possible", next_row_id: 2 });
+    const retry = nextDecision(person, [added, taskDetail({ status: "not_sent" })]);
+    expect(partialOutcome(person, [added, taskDetail({ status: "not_sent" })], retry)).toBe(
+      "Emma was added to Salesforce, but the follow-up task was not.",
+    );
+    const unsure = enquiry({ contact_name: "Emma Larsen", next_step: "check_salesforce", next_row_id: 2 });
+    const check = nextDecision(unsure, [added, taskDetail({ status: "outcome_unknown" })]);
+    expect(partialOutcome(unsure, [added, taskDetail({ status: "outcome_unknown" })], check)).toBe(
+      "Emma was added to Salesforce. It isn't confirmed yet whether the follow-up task was saved.",
+    );
+    expect(partialOutcome(person, [lead, taskDetail({ status: "not_sent" })], retry)).toBeNull();
   });
 });

@@ -1,16 +1,18 @@
 """Request and response bodies of the web API.
 
 Requests are strict: unknown fields are refused, and every decision or attempt names
-one action and carries the full 64-character payload hash the reviewer was shown, so
-there is no way to act on several actions in one request. The reviewer ID is checked
-by the authorization rules (leadops.actions.authorization.Reviewer).
+one action and carries the full 64-character payload hash the reviewer was shown. The
+one exception is a plan request: it names one enquiry and lists every open
+action of that enquiry, each with its own full hash; the service refuses it unless the
+list is exactly that enquiry's open actions. The reviewer ID is checked by the
+authorization rules (leadops.actions.authorization.Reviewer).
 
 Responses carry stored values and fixed codes only; wording is the frontend's job.
 """
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from leadops.actions.authorization import Grant
 from leadops.actions.executor import Report
@@ -21,6 +23,7 @@ from leadops.app_service import (
     EnquiryView,
     HistoryEvent,
     Overview,
+    PlanResult,
     RetryResult,
     Stage,
 )
@@ -47,6 +50,18 @@ class ReconcileRequest(_Request):
 
 class SyncRequest(_Request):
     requested_by: ReviewerId
+
+
+class PlanAction(_Request):
+    row_id: Annotated[int, Field(ge=1)]
+    payload_hash: PayloadHash
+
+
+class PlanRequest(_Request):
+    """Approve and run one enquiry's plan: every open action, with the hash shown."""
+
+    reviewer_id: ReviewerId
+    actions: Annotated[list[PlanAction], Field(min_length=1, max_length=10)]
 
 
 class _Response(BaseModel):
@@ -217,6 +232,24 @@ class ReportOut(_Response):
     @classmethod
     def of(cls, report: Report) -> "ReportOut":
         return cls(**report.__dict__)
+
+
+class PlanOut(_Response):
+    """The outcome of a plan run: one report per attempted action, in order."""
+
+    run_id: int
+    outcome: Literal["completed", "stopped"]
+    reports: list[ReportOut]
+    not_attempted: list[int]
+
+    @classmethod
+    def of(cls, result: PlanResult) -> "PlanOut":
+        return cls(
+            run_id=result.run_id,
+            outcome=result.outcome,
+            reports=[ReportOut.of(report) for report in result.reports],
+            not_attempted=list(result.not_attempted),
+        )
 
 
 class RetryOut(_Response):

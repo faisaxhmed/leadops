@@ -3,15 +3,19 @@ import { describe, expect, it } from "vitest";
 import { action, enquiry, syncRun } from "../test/factories";
 import {
   actionLine,
+  approvalSentence,
+  awaitingApproval,
   awaitingDecision,
   customerName,
-  decisionSentence,
   greetingWord,
   lastCheckFailed,
   lastCheckedLabel,
   longDate,
+  readyLine,
+  readyToCarryOut,
   recentlyCompleted,
-  reviewButtonLabel,
+  REVIEW_BUTTON_LABEL,
+  reviewLine,
   subjectOf,
 } from "./model";
 
@@ -112,12 +116,26 @@ describe("names and subjects", () => {
 });
 
 describe("wording", () => {
-  it("counts decisions in plain language", () => {
-    expect(decisionSentence(0)).toBeNull();
-    expect(decisionSentence(1)).toEqual({ strong: "1 enquiry", rest: " needs your decision." });
-    expect(decisionSentence(2)).toEqual({ strong: "2 enquiries", rest: " need your decision." });
-    expect(reviewButtonLabel(1)).toBe("Review 1 enquiry");
-    expect(reviewButtonLabel(3)).toBe("Review 3 enquiries");
+  it("counts approvals, ready work and problems in plain language", () => {
+    expect(approvalSentence(0)).toBeNull();
+    expect(approvalSentence(1)).toEqual({ strong: "1 enquiry", rest: " is awaiting your approval." });
+    expect(approvalSentence(2)).toEqual({ strong: "2 enquiries", rest: " are awaiting your approval." });
+    expect(readyLine(0)).toBeNull();
+    expect(readyLine(2)).toBe("2 approved, ready to carry out");
+    expect(reviewLine(0)).toBeNull();
+    expect(reviewLine(1)).toBe("1 enquiry needs review");
+    expect(reviewLine(3)).toBe("3 enquiries need review");
+    expect(REVIEW_BUTTON_LABEL).toBe("Review enquiries");
+  });
+
+  it("never counts an approved action as awaiting approval", () => {
+    const waiting = enquiry({ gmail_id: "w1", next_step: "approve" });
+    const expired = enquiry({ gmail_id: "x1", next_step: "approve_again" });
+    const approved = enquiry({ gmail_id: "a1", next_step: "add_to_salesforce" });
+    const retry = enquiry({ gmail_id: "r1", next_step: "try_again" });
+    const all = [waiting, expired, approved, retry];
+    expect(awaitingApproval(all).map((item) => item.gmail_id).sort()).toEqual(["w1", "x1"]);
+    expect(readyToCarryOut(all).map((item) => item.gmail_id).sort()).toEqual(["a1", "r1"]);
   });
 
   it("greets by the time of day", () => {

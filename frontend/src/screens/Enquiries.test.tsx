@@ -117,12 +117,12 @@ function rowNames() {
 }
 
 describe("Enquiries", () => {
-  it("opens on To decide with real counts and priority groups", async () => {
+  it("opens on Ready for action with real counts and priority groups", async () => {
     fakeApi({ overview: counts(3, 1, 18), enquiries: ALL });
     renderAt();
 
     const tabs = await screen.findAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["To decide3", "Needs attention1", "Done18"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Ready for action3", "Needs review1", "Completed18"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     await screen.findByRole("heading", { name: "High priority" });
     expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
@@ -144,13 +144,13 @@ describe("Enquiries", () => {
     renderAt();
     await screen.findByRole("heading", { name: "High priority" });
 
-    await userEvent.click(screen.getByRole("tab", { name: /Needs attention/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /Needs review/ }));
     expect(screen.getByTestId("location")).toHaveTextContent("/enquiries?category=needs-attention");
     expect(screen.getByRole("heading", { name: "Most urgent first" })).toBeInTheDocument();
     expect(screen.getByText("We're not sure the new lead was saved. Check Salesforce before anything else.")).toBeInTheDocument();
     expect(screen.getByLabelText("Sorted by")).toHaveValue("priority");
 
-    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /Completed/ }));
     expect(screen.getByLabelText("Sorted by")).toHaveValue("newest");
     expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Today", "Earlier"]);
     expect(screen.getByText("Added as a new lead")).toBeInTheDocument();
@@ -161,15 +161,15 @@ describe("Enquiries", () => {
     fakeApi({ overview: counts(3, 1, 2), enquiries: ALL });
     renderAt("/enquiries?category=needs-attention");
 
-    expect(await screen.findByRole("tab", { name: /Needs attention/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("tab", { name: /Needs review/ })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("link", { name: /^Kari Nordmann/ })).toBeInTheDocument();
   });
 
-  it("marks Needs attention only when something needs attention", async () => {
+  it("marks Needs review only when something needs review", async () => {
     fakeApi({ overview: counts(3, 0, 2), enquiries: [EMMA] });
     renderAt();
 
-    const tab = await screen.findByRole("tab", { name: /Needs attention/ });
+    const tab = await screen.findByRole("tab", { name: /Needs review/ });
     await waitFor(() => expect(tab).toHaveTextContent("0"));
     expect(tab.querySelector(".tab__dot")).toBeNull();
   });
@@ -211,11 +211,11 @@ describe("Enquiries", () => {
     fakeApi({ overview: counts(0, 0, 0), enquiries: [] });
     renderAt();
 
-    expect(await screen.findByText("Nothing needs your decision right now.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Needs attention/ }));
-    expect(screen.getByText("Nothing needs attention.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
-    expect(screen.getByText("Nothing finished yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Nothing is ready for action right now.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Needs review/ }));
+    expect(screen.getByText("Nothing needs review.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Completed/ }));
+    expect(screen.getByText("Nothing completed yet.")).toBeInTheDocument();
   });
 
   it("shows loading, then a problem with a way to try again", async () => {
@@ -242,13 +242,13 @@ describe("Enquiries", () => {
   it("moves between tabs with the arrow keys", async () => {
     fakeApi({ overview: counts(3, 1, 2), enquiries: ALL });
     renderAt();
-    const first = await screen.findByRole("tab", { name: /To decide/ });
+    const first = await screen.findByRole("tab", { name: /Ready for action/ });
 
     first.focus();
     await userEvent.keyboard("{ArrowRight}");
 
-    expect(screen.getByRole("tab", { name: /Needs attention/ })).toHaveFocus();
-    expect(screen.getByRole("tab", { name: /Needs attention/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Needs review/ })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: /Needs review/ })).toHaveAttribute("aria-selected", "true");
   });
 
   it("syncs from the top bar and links back to the Overview", async () => {

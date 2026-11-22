@@ -21,13 +21,14 @@ export type ReviewState =
 /** The enquiry and the full, verified detail of every action proposed for it. An action
  * that cannot be loaded (for example one that fails its integrity check) is shown as a
  * problem on its own card; the rest of the review still loads. */
-export function useReviewData(gmailId: string): { state: ReviewState; reload: () => Promise<void> } {
+export function useReviewData(gmailId: string): { state: ReviewState; reload: (quiet?: boolean) => Promise<void> } {
   const [state, setState] = useState<ReviewState>({ kind: "loading" });
   const latest = useRef(0);
 
-  const reload = useCallback(async () => {
+  /** quiet keeps the current page on screen while the fresh state loads (after a change). */
+  const reload = useCallback(async (quiet = false) => {
     const call = ++latest.current;
-    setState({ kind: "loading" });
+    if (!quiet) setState({ kind: "loading" });
     try {
       const [enquiry, runs] = await Promise.all([
         getJson<Enquiry>(`/api/enquiries/${encodeURIComponent(gmailId)}`),

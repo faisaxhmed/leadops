@@ -998,6 +998,93 @@
         "title": "OverviewOut",
         "type": "object"
       },
+      "PlanAction": {
+        "additionalProperties": false,
+        "properties": {
+          "payload_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Payload Hash",
+            "type": "string"
+          },
+          "row_id": {
+            "minimum": 1.0,
+            "title": "Row Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_id",
+          "payload_hash"
+        ],
+        "title": "PlanAction",
+        "type": "object"
+      },
+      "PlanOut": {
+        "description": "The outcome of a plan run: one report per attempted action, in order.",
+        "properties": {
+          "not_attempted": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Not Attempted",
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "stopped"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportOut"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "outcome",
+          "reports",
+          "not_attempted"
+        ],
+        "title": "PlanOut",
+        "type": "object"
+      },
+      "PlanRequest": {
+        "additionalProperties": false,
+        "description": "Approve and run one enquiry's plan: every open action, with the hash shown.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/PlanAction"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Actions",
+            "type": "array"
+          },
+          "reviewer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reviewer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reviewer_id",
+          "actions"
+        ],
+        "title": "PlanRequest",
+        "type": "object"
+      },
       "ReconcileRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1905,6 +1992,57 @@
           }
         },
         "summary": "Enquiry Activity"
+      }
+    },
+    "/api/enquiries/{gmail_id}/plan/run": {
+      "post": {
+        "description": "Approve and execute one enquiry's plan: every open action, each with\nthe full hash shown, in one explicit request.",
+        "operationId": "run_plan_api_enquiries__gmail_id__plan_run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gmail_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Gmail Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Plan"
       }
     },
     "/api/overview": {

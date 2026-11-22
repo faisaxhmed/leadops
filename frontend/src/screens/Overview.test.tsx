@@ -94,7 +94,8 @@ describe("Overview", () => {
     expect(screen.getByText("Saturday, 21 November")).toBeInTheDocument();
     expect(screen.getByText("Last checked 07:42")).toBeInTheDocument();
 
-    const attention = screen.getByRole("heading", { name: "Needs your attention" }).closest("section")!;
+    expect(screen.getByText(/are awaiting your approval\./)).toBeInTheDocument();
+    const attention = screen.getByRole("heading", { name: "Ready for action" }).closest("section")!;
     const cards = within(attention).getAllByRole("link", { name: /Approve/ });
     expect(cards).toHaveLength(2);
     expect(cards[0]).toHaveAccessibleName(
@@ -112,13 +113,23 @@ describe("Overview", () => {
     expect(document.body).not.toHaveTextContent(/salesforce|email draft|send/i);
   });
 
-  it("opens the highest-priority enquiry from the review button", async () => {
+  it("opens the enquiries ready for action from the review button", async () => {
     fakeApi({ overview: overview(2), enquiries: [JONAS, EMMA], runs: [] });
     renderOverview();
 
-    await userEvent.click(await screen.findByRole("link", { name: "Review 2 enquiries" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Review enquiries" }));
 
-    expect(screen.getByText("Enquiry page emma1")).toBeInTheDocument();
+    expect(screen.getByText("Enquiries page")).toBeInTheDocument();
+  });
+
+  it("does not say an approved action is awaiting approval", async () => {
+    const approved = enquiry({ gmail_id: "ok1", contact_name: "Ola Approved", next_step: "add_to_salesforce" });
+    fakeApi({ overview: overview(1), enquiries: [approved], runs: [] });
+    renderOverview();
+
+    expect(await screen.findByText("Nothing is awaiting your approval.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "1 approved, ready to carry out" })).toHaveAttribute("href", "/enquiries");
+    expect(screen.queryByText(/awaiting your approval\.$/, { selector: "strong" })).toBeNull();
   });
 
   it("opens an enquiry from its card and all enquiries from See all", async () => {
@@ -138,12 +149,12 @@ describe("Overview", () => {
     renderOverview();
 
     expect(await screen.findByText("You're all caught up.")).toBeInTheDocument();
-    expect(screen.getByText("Nothing needs your decision right now.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing is ready for action right now.")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^Review/ })).not.toBeInTheDocument();
     expect(screen.getByText("Not checked yet")).toBeInTheDocument();
   });
 
-  it("links quietly to enquiries that need attention", async () => {
+  it("links to enquiries that need review", async () => {
     fakeApi({
       overview: overview(2, {
         enquiries_by_stage: [
@@ -157,14 +168,14 @@ describe("Overview", () => {
     });
     renderOverview();
 
-    const line = await screen.findByRole("link", { name: "3 enquiries need attention" });
+    const line = await screen.findByRole("link", { name: "3 enquiries need review" });
     expect(line).toHaveAttribute("href", "/enquiries?category=needs-attention");
     expect(line).not.toHaveClass("primary-button");
     expect(screen.getByText("2 enquiries")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review 2 enquiries" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review enquiries" })).toHaveAttribute("href", "/enquiries");
   });
 
-  it("does not claim all is done while something needs attention", async () => {
+  it("does not claim all is done while something needs review", async () => {
     fakeApi({
       overview: overview(0, {
         enquiries_by_stage: [
@@ -178,18 +189,18 @@ describe("Overview", () => {
     });
     renderOverview();
 
-    expect(await screen.findByText("Nothing needs your decision.")).toBeInTheDocument();
+    expect(await screen.findByText("Nothing is awaiting your approval.")).toBeInTheDocument();
     expect(screen.queryByText("You're all caught up.")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "1 enquiry needs attention" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /^Review/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "1 enquiry needs review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review enquiries" })).toHaveAttribute("href", "/enquiries?category=needs-attention");
   });
 
-  it("shows no attention line when nothing needs attention", async () => {
+  it("shows no review line when nothing needs review", async () => {
     fakeApi({ overview: overview(1), enquiries: [EMMA], runs: [] });
     renderOverview();
 
     await screen.findByText("1 enquiry");
-    expect(screen.queryByRole("link", { name: /need(s)? attention/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /need(s)? review/ })).not.toBeInTheDocument();
   });
 
   it("hides the completed list when nothing has been added", async () => {
@@ -205,8 +216,8 @@ describe("Overview", () => {
     renderOverview();
 
     expect(await screen.findByText("1 enquiry")).toBeInTheDocument();
-    expect(screen.getByText(/needs your decision\./)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Review 1 enquiry" })).toBeInTheDocument();
+    expect(screen.getByText(/is awaiting your approval\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review enquiries" })).toBeInTheDocument();
   });
 
   it("shows at most three cards", async () => {
