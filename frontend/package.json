@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build",
     "test": "node scripts/vitest.mjs",
+    "test:e2e": "npm run build && playwright test",
     "typecheck": "tsc --noEmit -p .",
     "types": "openapi-typescript src/api/openapi.json -o src/api/schema.d.ts"
   },

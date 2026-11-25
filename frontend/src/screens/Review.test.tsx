@@ -14,7 +14,7 @@ const NOW = () => new Date(2026, 10, 21, 20, 0);
 
 const SIGRID = enquiry({
   gmail_id: "m1",
-  sender: "sender@example.com",
+  sender: "sigrid.testdal@nordlys-testkontor.example",
   contact_name: "Sigrid Testdal",
   company: "Nordlys Testkontor AS",
   subject: "Office cleaning quote request - Nordlys Testkontor AS",
@@ -31,6 +31,8 @@ interface Api {
   enquiry?: Enquiry;
   details?: Record<number, ActionDetail | { status: number; code: string }>;
   failEnquiry?: number | "network";
+  /** The enquiry's recorded status changes, newest first. */
+  history?: unknown[];
   /** Answers a state-changing request (and may change what later reads return). */
   onPost?: (path: string, body: unknown) => PostAnswer | Promise<PostAnswer>;
 }
@@ -59,6 +61,7 @@ function fakeApi(api: Api) {
       }
       calls.push(`GET ${path}`);
       if (path.startsWith("/api/sync/runs")) return json(200, [syncRun()]);
+      if (/^\/api\/enquiries\/[^/]+\/activity$/.test(path)) return json(200, api.history ?? []);
       if (path.startsWith("/api/enquiries/")) {
         if (api.failEnquiry === "network") throw new TypeError("offline");
         if (api.failEnquiry) return json(api.failEnquiry, { error: { code: api.failEnquiry === 404 ? "not_found" : "internal_error" } });
@@ -186,6 +189,32 @@ describe("Review & actions (read-only)", () => {
       expect(within(technical).getAllByText(field.value)[0]).toBeVisible();
       expect(within(technical).getAllByText(new RegExp(`\\(${field.name}\\)`))[0]).toBeVisible();
     }
+  });
+
+  it("shows the enquiry's history in plain words only when the section is opened", async () => {
+    const calls = fakeApi({
+      enquiry: SIGRID,
+      details: { 1: detail(), 2: taskDetail() },
+      history: [
+        { event_id: 3, row_id: 1, kind: "crm.create_lead", enquiry_id: "m1", from_status: "approved", to_status: "succeeded", actor: "executor", attempt: 1, error_code: null, at: "2026-11-21T19:01:00Z" },
+        { event_id: 2, row_id: 1, kind: "crm.create_lead", enquiry_id: "m1", from_status: "proposed", to_status: "approved", actor: "human:maria.holm", attempt: 0, error_code: null, at: "2026-11-21T19:00:00Z" },
+        { event_id: 1, row_id: 1, kind: "crm.create_lead", enquiry_id: "m1", from_status: null, to_status: "proposed", actor: "proposer", attempt: 0, error_code: null, at: "2026-11-21T18:35:00Z" },
+      ],
+    });
+    renderReview();
+    await screen.findByRole("heading", { level: 1 });
+    expect(calls.some((call) => call.endsWith("/activity"))).toBe(false);
+
+    await userEvent.click(screen.getByText("History"));
+
+    const section = screen.getByText("History").closest("details") as HTMLElement;
+    const lines = (await within(section).findAllByRole("listitem")).map((item) => item.textContent);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^The new lead was added to Salesforce/);
+    expect(lines[1]).toMatch(/^maria\.holm approved the new lead/);
+    expect(lines[2]).toMatch(/^LeadOps proposed the new lead/);
+    expect(calls).toContain("GET /api/enquiries/m1/activity");
+    expect(calls.filter((call) => call.startsWith("POST"))).toEqual([]);
   });
 
   it("shows the AI summary with what the AI read, not in the header", async () => {

@@ -483,6 +483,127 @@
   color: var(--oat);
 }
 
+/* Activity: one quiet line per change, grouped by day */
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10.5px;
+  background: var(--card);
+  box-shadow: 0 1px 0 #1526380f;
+}
+
+.activity-row {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 10.5px 19.5px;
+  border-bottom: 1px solid var(--panel-line, #e6e1d4);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 16.5px;
+}
+
+.activity-row:last-child {
+  border-bottom: 0;
+}
+
+.activity-row__dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hairline);
+  transform: translateY(-1px);
+}
+
+.activity-row--done .activity-row__dot {
+  background: var(--sage-dot);
+}
+
+.activity-row--problem .activity-row__dot {
+  background: var(--alert-dot);
+}
+
+.activity-row--problem .activity-row__text {
+  color: var(--alert-text);
+}
+
+.activity-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-row__customer {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.activity-row__customer:hover {
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+}
+
+.activity-row__headline,
+.activity-row__detail {
+  display: block;
+}
+
+.activity-row__detail {
+  margin-top: 1.5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* The individual status changes behind a summary, folded by default */
+.activity-events {
+  margin-top: 4.5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.activity-events__summary {
+  width: fit-content;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.activity-events__list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  padding-left: 10.5px;
+  border-left: 1px solid var(--panel-line, #e6e1d4);
+}
+
+.activity-events__item time {
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-row__time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* The same lines inside a folded section of the review page */
+.disclosure__body .activity-list {
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.disclosure__body .activity-row {
+  padding: 4.5px 0;
+  font-size: 11px;
+}
+
 /* Narrow screens */
 
 @media (max-width: 767px) {

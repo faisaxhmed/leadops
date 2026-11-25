@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { ApiError, postJson, type Enquiry } from "../api/client";
+import { eventLine, type ActivityEvent } from "../activity/model";
+import { ApiError, getJson, postJson, type Enquiry } from "../api/client";
 import { customerDetail, customerName, rowLine, subjectOf, timeLabel } from "../enquiries/model";
 import { priorityOf } from "../overview/model";
 import { useSync } from "../overview/useSync";
@@ -34,6 +35,7 @@ import {
 } from "../review/model";
 import { useReviewData, type ActionLoad, type ReviewData } from "../review/useReviewData";
 import type { Reviewer } from "../reviewer";
+import { ActivityRow } from "./ActivityList";
 import { TopBar } from "./TopBar";
 
 const PRIORITY_WORD = { high: "High priority", medium: "Medium priority", low: "Low priority" } as const;
@@ -647,6 +649,8 @@ function Details({ data, current }: { data: ReviewData; current: ActionLoad[] })
         </Disclosure>
       )}
 
+      {enquiry.actions.length > 0 && <History enquiry={enquiry} />}
+
       <Disclosure title="Technical details">
         <dl className="facts facts--technical">
           <Fact label="Gmail message" value={enquiry.gmail_id} />
@@ -656,6 +660,48 @@ function Details({ data, current }: { data: ReviewData; current: ActionLoad[] })
         </dl>
       </Disclosure>
     </>
+  );
+}
+
+type HistoryState = { kind: "loading" } | { kind: "error" } | { kind: "ready"; events: ActivityEvent[] };
+
+/** Every recorded status change of this enquiry's proposed changes, newest first. Read
+ * when the section is opened, and again whenever a change moves on while it is open. */
+function History({ enquiry }: { enquiry: Enquiry }) {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<HistoryState>({ kind: "loading" });
+  const version = enquiry.actions.map((action) => `${action.row_id}:${action.status}:${action.updated_at}`).join("|");
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    getJson<ActivityEvent[]>(`/api/enquiries/${encodeURIComponent(enquiry.gmail_id)}/activity`).then(
+      (events) => current && setState({ kind: "ready", events }),
+      () => current && setState({ kind: "error" }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, version, enquiry.gmail_id]);
+
+  return (
+    <details className="disclosure" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="disclosure__summary">History</summary>
+      <div className="disclosure__body">
+        {state.kind === "loading" && <p className="disclosure__note">Loading…</p>}
+        {state.kind === "error" && <p className="disclosure__note">The history couldn't be loaded.</p>}
+        {state.kind === "ready" && (
+          <ul className="activity-list">
+            {state.events.map((event) => {
+              const line = eventLine(event);
+              return (
+                <ActivityRow key={event.event_id} tone={line.tone} time={dateTime(event.at)} dateTime={event.at} text={line.text} />
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </details>
   );
 }
 

@@ -18,6 +18,9 @@ export function MainNav({ active }: { active: "overview" | "enquiries" }) {
       <Link to="/enquiries" className="main-nav__link" aria-current={active === "enquiries" ? "page" : undefined}>
         Enquiries
       </Link>
+      <Link to="/activity" className="main-nav__link">
+        Activity
+      </Link>
     </nav>
   );
 }
