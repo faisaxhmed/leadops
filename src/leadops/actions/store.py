@@ -30,7 +30,7 @@ import json
 import os
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Literal
 
 from leadops.actions.envelope import (
+    REPLY_KIND,
+    Envelope,
     LeadAction,
     TaskAction,
     canonical_json,
@@ -372,7 +374,80 @@ WHEN OLD.status != 'running'
 BEGIN SELECT RAISE(ABORT, 'finished plan runs cannot be changed'); END;
 """
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4, _SCHEMA_V5)
+# Version 6: reply drafts. The actions table accepts a third kind, and reply_contexts
+# holds what a reply to each eligible enquiry needs: thread, recipient, subject, and the
+# validated customer statements the drafter used, so a person's edits can be checked
+# again. The text of a draft that failed its checks is never stored.
+_SCHEMA_V6 = """
+CREATE TABLE reply_contexts (
+    enquiry_id TEXT PRIMARY KEY CHECK (length(enquiry_id) BETWEEN 1 AND 64),
+    thread_id TEXT NOT NULL CHECK (length(thread_id) BETWEEN 1 AND 64),
+    in_reply_to TEXT CHECK (in_reply_to IS NULL OR length(in_reply_to) <= 996),
+    subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 400),
+    recipient TEXT CHECK (recipient IS NULL OR length(recipient) <= 254),
+    recipient_source TEXT CHECK (recipient_source IN ('reply_to', 'sender')),
+    no_recipient_reason TEXT,
+    stated_email_differs INTEGER NOT NULL CHECK (stated_email_differs IN (0, 1)),
+    draft_kind TEXT NOT NULL CHECK (draft_kind IN ('reply', 'clarification')),
+    draft_request TEXT NOT NULL,
+    ai_draft_status TEXT NOT NULL CHECK (ai_draft_status IN ('ok', 'blocked')),
+    ai_block_reason TEXT,
+    ai_violations TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK ((recipient IS NULL) = (recipient_source IS NULL)),
+    CHECK ((recipient IS NULL) = (no_recipient_reason IS NOT NULL))
+);
+
+CREATE TRIGGER reply_contexts_no_update BEFORE UPDATE ON reply_contexts
+BEGIN SELECT RAISE(ABORT, 'reply contexts cannot be changed'); END;
+
+CREATE TRIGGER reply_contexts_no_delete BEFORE DELETE ON reply_contexts
+BEGIN SELECT RAISE(ABORT, 'reply contexts cannot be deleted'); END;
+"""
+_KIND_CHECK_V1 = "kind IN ('crm.create_lead', 'crm.create_followup_task')"
+_KIND_CHECK_V6 = (
+    "kind IN ('crm.create_lead', 'crm.create_followup_task', 'mail.create_reply_draft')"
+)
+
+
+def _migrate_v6(conn: sqlite3.Connection) -> None:
+    """Widen the actions kind CHECK in place, then add reply_contexts.
+
+    SQLite cannot alter a CHECK constraint, and rebuilding actions would need foreign
+    keys switched off (impossible inside the migration transaction) because four tables
+    and the event triggers refer to it. SQLite documents editing the stored CREATE TABLE
+    text for changes that leave the file format unchanged, such as removing a CHECK
+    constraint. Widening one is of that kind: every existing row already satisfies the
+    wider constraint. The schema version is bumped so every connection reloads it.
+    """
+    (sql,) = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'actions'"
+    ).fetchone()
+    if sql.count(_KIND_CHECK_V1) != 1:
+        raise RuntimeError("The actions table does not have the expected kind constraint")
+    (schema_version,) = conn.execute("PRAGMA schema_version").fetchone()
+    conn.execute("PRAGMA writable_schema = ON")
+    try:
+        conn.execute(
+            "UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = 'actions'",
+            (sql.replace(_KIND_CHECK_V1, _KIND_CHECK_V6),),
+        )
+        conn.execute(f"PRAGMA schema_version = {schema_version + 1}")
+    finally:
+        conn.execute("PRAGMA writable_schema = OFF")
+    for statement in _statements(_SCHEMA_V6):
+        conn.execute(statement)
+
+
+Migration = str | Callable[[sqlite3.Connection], None]
+MIGRATIONS: tuple[Migration, ...] = (
+    _SCHEMA_V1,
+    _SCHEMA_V2,
+    _SCHEMA_V3,
+    _SCHEMA_V4,
+    _SCHEMA_V5,
+    _migrate_v6,
+)
 
 
 class StateConflict(Exception):
@@ -441,8 +516,12 @@ def migrate(conn: sqlite3.Connection) -> None:
         if current > len(MIGRATIONS):
             raise RuntimeError(f"Database schema {current} is newer than this code")
         for number in range(current, len(MIGRATIONS)):
-            for statement in _statements(MIGRATIONS[number]):
-                conn.execute(statement)
+            step = MIGRATIONS[number]
+            if callable(step):
+                step(conn)
+            else:
+                for statement in _statements(step):
+                    conn.execute(statement)
             if number == 0:
                 conn.executemany(
                     "INSERT INTO status_transitions VALUES (?, ?)", sorted(TRANSITIONS)
@@ -573,7 +652,7 @@ def _valid_grant(action: str, grant: str) -> str:
 
 def insert_proposal(
     conn: sqlite3.Connection,
-    envelope: LeadAction | TaskAction,
+    envelope: Envelope,
     *,
     actor: str,
     now: datetime,
@@ -614,7 +693,7 @@ def insert_proposals(
 def supersede(
     conn: sqlite3.Connection,
     old_row: int,
-    envelope: LeadAction | TaskAction,
+    envelope: Envelope,
     *,
     actor: str,
     now: datetime,
@@ -636,7 +715,7 @@ def supersede(
 
 def _insert(
     conn: sqlite3.Connection,
-    envelope: LeadAction | TaskAction,
+    envelope: Envelope,
     *,
     actor: str,
     now: datetime,
@@ -675,6 +754,32 @@ def _insert(
         ),
     )
     return cursor.lastrowid
+
+
+def insert_next_version(
+    conn: sqlite3.Connection, envelope: Envelope, *, actor: str, now: datetime
+) -> int:
+    """Store a new reply version after every earlier version was declined or replaced,
+    so a person can write a reply of their own after declining one. Only reply actions
+    may start again this way; CRM actions change only through supersede."""
+    if envelope.kind != REPLY_KIND:
+        raise ValueError("Only a reply can start a new version after being declined")
+    with transaction(conn):
+        rows = conn.execute(
+            "SELECT version, status, kind, enquiry_id FROM actions WHERE action_id = ?",
+            (str(envelope.action_id),),
+        ).fetchall()
+        if not rows:
+            raise ValueError("No earlier version; use insert_proposal")
+        if any(status not in ("rejected", "superseded") for _, status, _, _ in rows):
+            raise StateConflict("An earlier version is still open or was carried out")
+        if any(
+            kind != envelope.kind or enquiry != envelope.enquiry_id for _, _, kind, enquiry in rows
+        ):
+            raise ValueError("The new version must be the same action")
+        if envelope.version != max(version for version, _, _, _ in rows) + 1:
+            raise ValueError("The new envelope must be the next version")
+        return _insert(conn, envelope, actor=actor, now=now, depends_on=None)
 
 
 def _set_status(

@@ -252,7 +252,16 @@ class DuplicateAssessment(BaseModel):
 
 
 def plan_duplicate_searches(details: LeadDetails, email: RawEmail) -> SearchPlan:
-    """Searches in order: extracted email, sender email, email domains, company."""
+    """Searches in order: extracted email, sender email, email domains, company.
+
+    Email domains are taken from every usable address the message carries (the valid
+    extracted email and the usable Gmail sender), whether or not that address's own
+    email search runs. When the sender has the same identity as the extracted email,
+    its email search is skipped (same_as_extracted) but it still counts as an address,
+    so its domain, which repeats the extracted email's domain, is recorded as a second
+    skipped search (email_domain, same_domain). The searches that run are the same
+    either way; the skip only makes every address visible in the plan.
+    """
     searches: list[PlannedSearch] = []
     skipped: list[SkippedSearch] = []
 

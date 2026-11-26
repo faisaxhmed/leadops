@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict
 from leadops.actions import store
 from leadops.actions.authorization import AuthorizationError, load_verified_action, verify_grant
 from leadops.actions.envelope import (
+    Envelope,
     LeadAction,
     LeadRef,
     RecordRef,
@@ -116,10 +117,13 @@ def sanitized(code: str | None) -> str:
     return code if code and _CODE.fullmatch(code) else "UNKNOWN"
 
 
-class _Refused(Exception):
+class ExecutionRefused(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+_Refused = ExecutionRefused
 
 
 class _NotSent(Exception):
@@ -200,6 +204,56 @@ def task_fields(envelope: TaskAction, who_id: str) -> dict[str, str]:
 
 
 @dataclass
+def verify_execution(
+    readonly: sqlite3.Connection,
+    kind: str,
+    execution_id: str,
+    claim_token: str,
+    presented_hash: str,
+    now: datetime,
+) -> tuple[store.ActionRow, Envelope]:
+    """The checks every write tool makes on a read-only connection before it consumes
+    an execution: the execution exists and its claim token matches; it is neither voided
+    nor consumed; the stored envelope passes the integrity check; the action kind matches
+    the tool; the action is executing this very attempt; the presented hash is the
+    stored hash and a valid human grant exists for it. Raises ExecutionRefused with a
+    fixed code; touches nothing outside the database. Shared by the CRM and mail gates."""
+    row = readonly.execute(
+        """SELECT action_row, attempt, claim_token_sha256, consumed_at, voided_at
+           FROM executions WHERE execution_id = ?""",
+        (execution_id,),
+    ).fetchone()
+    if row is None:
+        raise ExecutionRefused("unknown_execution")
+    action_row, attempt, token_digest, consumed_at, voided_at = row
+    if not hmac.compare_digest(store.token_hash(claim_token), token_digest):
+        raise ExecutionRefused("invalid_claim")
+    if voided_at is not None:
+        raise ExecutionRefused("voided")
+    if consumed_at is not None:
+        raise ExecutionRefused("already_consumed")
+    try:
+        action, envelope = load_verified_action(readonly, action_row)
+        if action.kind != kind:
+            raise ExecutionRefused("kind_mismatch")
+        if action.status != "executing":
+            raise ExecutionRefused("not_executing")
+        if action.attempts != attempt:
+            raise ExecutionRefused("stale_attempt")
+        verify_grant(readonly, action_row, presented_hash, now=now)
+    except AuthorizationError as exc:
+        raise ExecutionRefused(exc.code) from None
+    return action, envelope
+
+
+def valid_arguments(execution_id: str, claim_token: str, presented_hash: str) -> bool:
+    return bool(
+        _EXECUTION_ID.fullmatch(execution_id)
+        and _HASH.fullmatch(presented_hash)
+        and 0 < len(claim_token) <= _MAX_TOKEN_LENGTH
+    )
+
+
 class Gate:
     readonly: sqlite3.Connection
     consumer: sqlite3.Connection
@@ -264,35 +318,13 @@ class Gate:
         presented_hash: str,
         now: datetime,
     ) -> tuple[store.ActionRow, LeadAction | TaskAction]:
-        row = self.readonly.execute(
-            """SELECT action_row, attempt, claim_token_sha256, consumed_at, voided_at
-               FROM executions WHERE execution_id = ?""",
-            (execution_id,),
-        ).fetchone()
-        if row is None:
-            raise _Refused("unknown_execution")
-        action_row, attempt, token_digest, consumed_at, voided_at = row
-        if not hmac.compare_digest(store.token_hash(claim_token), token_digest):
-            raise _Refused("invalid_claim")
-        if voided_at is not None:
-            raise _Refused("voided")
-        if consumed_at is not None:
-            raise _Refused("already_consumed")
-        try:
-            action, envelope = load_verified_action(self.readonly, action_row)
-            if action.kind != kind:
-                raise _Refused("kind_mismatch")
-            if action.status != "executing":
-                raise _Refused("not_executing")
-            if action.attempts != attempt:
-                raise _Refused("stale_attempt")
-            verify_grant(self.readonly, action_row, presented_hash, now=now)
-        except AuthorizationError as exc:
-            raise _Refused(exc.code) from None
-        problem = eligibility_problem(self.readonly, action, envelope)
+        action, envelope = verify_execution(
+            self.readonly, kind, execution_id, claim_token, presented_hash, now
+        )
+        problem = eligibility_problem(self.readonly, action, envelope)  # type: ignore[arg-type]
         if problem:
             raise _Refused(problem)
-        return action, envelope
+        return action, envelope  # type: ignore[return-value]
 
     def _require_unique_key(self, sobject: WritableObject) -> None:
         try:

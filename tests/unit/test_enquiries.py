@@ -90,9 +90,14 @@ def test_a_processed_enquiry_is_stored_with_its_outcome_and_linked_actions(
     assert found.sync_run_id is None
     assert found.first_seen_at == found.processed_at == store.timestamp(NOW)
     linked = conn.execute(
-        "SELECT row_id FROM actions WHERE enquiry_id = ? ORDER BY row_id", (GMAIL_ID,)
+        "SELECT row_id, kind FROM actions WHERE enquiry_id = ? ORDER BY row_id", (GMAIL_ID,)
     ).fetchall()
-    assert [row for (row,) in linked] == [stored.lead_row, stored.task_row]
+    # The Lead and Task, then the customer reply proposed with them.
+    assert linked == [
+        (stored.lead_row, "crm.create_lead"),
+        (stored.task_row, "crm.create_followup_task"),
+        (stored.task_row + 1, "mail.create_reply_draft"),
+    ]
 
 
 def test_no_body_requirements_timeline_or_extracted_address_is_stored(

@@ -11,9 +11,14 @@ from leadops.actions.envelope import (
     LeadPayload,
     LeadRef,
     LeadTarget,
+    ReplyBasis,
+    ReplyDraftAction,
+    ReplyPayload,
+    ReplyTarget,
     TaskAction,
     TaskPayload,
     TaskTarget,
+    draft_key,
     lead_key,
     task_key,
 )
@@ -76,4 +81,41 @@ def task_envelope(
             priority="Normal",
             status="Not Started",
         ),
+    )
+
+
+REPLY_BODY = (
+    "Hi Ingrid,\n\nThank you for your enquiry about office cleaning.\n\n"
+    "Kind regards,\nBrightwell Facility Services"
+)
+
+
+def reply_envelope(
+    action_id: UUID | None = None,
+    version: int = 1,
+    enquiry_id: str = ENQUIRY_ID,
+    *,
+    body: str = REPLY_BODY,
+    source: str = "ai",
+    warnings: tuple[str, ...] = (),
+    to: str = "ingrid@nordvik-logistics.example",
+) -> ReplyDraftAction:
+    action_id = action_id or uuid4()
+    return ReplyDraftAction(
+        schema_version=ENVELOPE_SCHEMA,
+        action_id=action_id,
+        version=version,
+        enquiry_id=enquiry_id,
+        kind="mail.create_reply_draft",
+        target=ReplyTarget(
+            thread_id=enquiry_id, in_reply_to="<m1@mail.example.no>", key=draft_key(action_id)
+        ),
+        payload=ReplyPayload(to=to, subject="Re: Quote request", body=body),
+        basis=ReplyBasis(
+            source=source,  # type: ignore[arg-type]
+            draft_kind="reply",
+            recipient_source="sender",
+            warnings=warnings,
+        ),
+        review_flags=(),
     )

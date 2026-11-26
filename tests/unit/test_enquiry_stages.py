@@ -311,6 +311,15 @@ def test_stages_follow_the_real_workflow(conn: sqlite3.Connection) -> None:
     if task_row is not None:
         assert app.enquiry(raw.gmail_id).stage == EnquiryStage("to_decide", "approve", task_row)
         app.reject(task_row, store.get_action(conn, task_row).payload_hash, _faisa())
+    # The CRM decisions are made; the customer reply is decided on its own.
+    reply_row = next(
+        row
+        for (row,) in conn.execute(
+            "SELECT row_id FROM actions WHERE kind = 'mail.create_reply_draft'"
+        )
+    )
+    assert app.enquiry(raw.gmail_id).stage == EnquiryStage("to_decide", "review_reply", reply_row)
+    app.reject(reply_row, store.get_action(conn, reply_row).payload_hash, _faisa())
     assert app.enquiry(raw.gmail_id).stage == EnquiryStage("done", None, resolution="declined")
 
     overview = app.overview()

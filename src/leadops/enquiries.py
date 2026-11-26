@@ -12,8 +12,10 @@ Kept, per Gmail message:
 - a short summary from the validated extraction: contact name, company, intent, the
   intent detail (at most 200 characters, as validated) and the offered services the
   rules matched.
-Never kept: the email body, the extracted requirements, timeline, team size or email
-address, reply drafts, or anything read from the CRM.
+Never kept here: the email body, the extracted requirements, timeline, team size or
+email address, or anything read from the CRM. A reply's context and checked draft are
+kept by leadops.replies (reply_contexts and the reply action); the text of a draft that
+failed its checks is never kept anywhere.
 
 Proposed actions are linked to their enquiry by actions.enquiry_id = gmail_id.
 
@@ -42,6 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from leadops import replies
 from leadops.actions import store
 from leadops.actions.proposals import (
     ProposalPlan,
@@ -217,7 +220,8 @@ def process_and_record(
     """Store the proposed actions of a processed enquiry and its record, atomically.
 
     Everything is written in one transaction, which first runs guard (if given): the
-    proposals, and the processed record, or a failed attempt for a retry disposition.
+    proposals, the reply context and reply proposal (processed enquiries only), and the
+    processed record, or a failed attempt for a retry disposition.
     If the guard raises, nothing is written. A configuration disposition writes nothing;
     a blocked extraction never has proposals. Nothing is approved or executed.
     """
@@ -237,6 +241,9 @@ def process_and_record(
             )
         else:
             _record_processed(conn, outcome_fields(result, raw, plan), raw, now, run_id)
+            reply = replies.build_reply_plan(result, raw, now=now)
+            if reply is not None:
+                replies.store_reply_plan(conn, reply, actor=PROPOSER, now=now)
     return Recorded(plan, stored, decided)
 
 

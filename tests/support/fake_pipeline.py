@@ -141,13 +141,14 @@ def processed(
     crm: FakeCrm | None = None,
     raw: RawEmail | None = None,
     extraction: Any = None,
+    drafting: Any = None,
     **fields: Any,
 ) -> EnquiryResult:
     async def go() -> EnquiryResult:
         return await process_enquiry(
             raw or message(),
             extraction_model=extraction or FakeExtraction(**fields),
-            drafting_model=FakeDrafting(),
+            drafting_model=drafting or FakeDrafting(),
             profile=PROFILE,
             crm_session=FakeCrm() if crm is None else crm,
         )

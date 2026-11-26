@@ -97,13 +97,27 @@ def test_the_overview_counts_enquiries_by_stage(client: TestClient) -> None:
 
 def test_the_stage_follows_a_decision(client: TestClient) -> None:
     enquiry = client.get(f"/api/enquiries/{message().gmail_id}").json()
-    for action in enquiry["actions"]:
+    for action in (a for a in enquiry["actions"] if a["kind"].startswith("crm.")):
         detail = client.get(f"/api/actions/{action['row_id']}").json()
         response = client.post(
             f"/api/actions/{action['row_id']}/reject",
             json={"payload_hash": detail["payload_hash"], "reviewer_id": "faisa"},
         )
         assert response.status_code == 200
+
+    # The CRM decisions are made; the customer reply is still to decide on its own.
+    middle = client.get(f"/api/enquiries/{message().gmail_id}").json()
+    reply = next(a for a in middle["actions"] if a["kind"] == "mail.create_reply_draft")
+    assert (middle["stage"], middle["next_step"], middle["next_row_id"]) == (
+        "to_decide",
+        "review_reply",
+        reply["row_id"],
+    )
+    response = client.post(
+        f"/api/actions/{reply['row_id']}/reject",
+        json={"payload_hash": reply["payload_hash"], "reviewer_id": "faisa"},
+    )
+    assert response.status_code == 200
 
     after = client.get(f"/api/enquiries/{message().gmail_id}").json()
     assert (after["stage"], after["next_step"], after["resolution"]) == ("done", None, "declined")

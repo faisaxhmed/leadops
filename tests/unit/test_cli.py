@@ -107,6 +107,9 @@ class Env:
     def count(self, table: str) -> int:
         return self.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
+    def kinds(self) -> list[str]:
+        return [kind for (kind,) in self.conn.execute("SELECT kind FROM actions ORDER BY row_id")]
+
 
 @pytest.fixture
 def env(tmp_path: Path) -> Iterator[Env]:
@@ -141,7 +144,8 @@ def test_process_review_approve_and_execute_a_lead_and_its_task(env: Env) -> Non
 
     code, out = env.run("list")
     assert env.hash_prefix(1) in out and env.hash_prefix(2) in out
-    assert out.count("PROPOSED - waiting for your decision") == 2
+    # The Lead, the Task and the customer reply.
+    assert out.count("PROPOSED - waiting for your decision") == 3
 
     code, out = env.run("show", "1")
     for expected in (
@@ -377,14 +381,15 @@ def test_unavailable_crm_proposes_nothing(env: Env) -> None:
     assert "CRM lookup: lookup_failed" in out
     assert "Lead: not proposed (lookup_failed)" in out
     assert "Task: not proposed (no_followup_recommended)" in out
-    assert env.count("actions") == 0
+    # No CRM action; the customer reply does not depend on the CRM and is still proposed.
+    assert env.kinds() == ["mail.create_reply_draft"]
 
 
 def test_processing_twice_stores_nothing_new(env: Env) -> None:
     proposed(env)
     code, out = env.run("process", GMAIL_ID)
     assert "already proposed earlier" in out
-    assert env.count("actions") == 2
+    assert env.count("actions") == 3  # Lead, Task and customer reply, once
 
 
 def test_an_unknown_action_is_reported(env: Env) -> None:

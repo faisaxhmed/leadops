@@ -163,7 +163,7 @@ def test_a_taken_over_run_cannot_write_its_late_result(
     assert count(conn, "actions") == 0 and count(conn, "enquiries") == 0
     resumed = anyio.run(make(conn, Mailbox(["m1", "m2"]), clock).run, new_run)
     assert (resumed.status, resumed.processed) == ("completed", 2)
-    assert count(conn, "actions") == 4
+    assert count(conn, "actions") == 6  # Lead, Task and reply each
 
 
 def test_a_taken_over_run_cannot_record_a_late_failure(
@@ -366,7 +366,7 @@ def test_proposals_and_record_commit_together(
     assert count(conn, "actions") == 0 and count(conn, "enquiries") == 0
     monkeypatch.undo()
     enquiries.process_and_record(conn, processed(raw=raw), raw, now=NOW)
-    assert count(conn, "actions") == 2 and count(conn, "enquiries") == 1
+    assert count(conn, "actions") == 3 and count(conn, "enquiries") == 1  # with the reply
 
 
 def test_the_guard_runs_inside_the_recording_transaction(conn: sqlite3.Connection) -> None:

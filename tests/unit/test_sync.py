@@ -142,7 +142,7 @@ def test_a_sync_processes_new_messages_and_records_the_run(
         linked = conn.execute(
             "SELECT count(*) FROM actions WHERE enquiry_id = ?", (gmail_id,)
         ).fetchone()[0]
-        assert linked == 2
+        assert linked == 3  # Lead, Task and customer reply
 
 
 def test_a_sync_never_approves_executes_or_writes_to_salesforce(
@@ -150,7 +150,7 @@ def test_a_sync_never_approves_executes_or_writes_to_salesforce(
 ) -> None:
     mailbox.ids = ["m1", "m2", "m3"]
     sync(conn, mailbox, clock)
-    assert count(conn, "actions") == 6
+    assert count(conn, "actions") == 9  # Lead, Task and reply each
     assert {status for (status,) in conn.execute("SELECT status FROM actions")} == {"proposed"}
     assert count(conn, "authorizations") == 0
     assert count(conn, "executions") == 0
@@ -188,7 +188,7 @@ def test_processed_messages_are_skipped_without_model_calls(
     run = sync(conn, mailbox, clock)
     assert mailbox.processed_calls == ["m3"]
     assert (run.listed, run.skipped, run.processed) == (3, 2, 1)
-    assert count(conn, "actions") == 6
+    assert count(conn, "actions") == 9  # Lead, Task and reply each
 
 
 def test_a_message_processed_from_the_command_line_is_skipped(
@@ -431,7 +431,7 @@ def test_a_cancelled_run_is_interrupted_and_the_next_run_continues(
     assert run.status == "completed"
     assert set(mailbox.processed_calls) == {"m1", "m2", "m3"} - done_before
     assert {e.gmail_id for e in enquiries.recent(conn)} == {"m1", "m2", "m3"}
-    assert count(conn, "actions") == 6
+    assert count(conn, "actions") == 9  # Lead, Task and reply each
 
 
 def test_a_run_taken_over_as_stale_stops_without_overwriting(

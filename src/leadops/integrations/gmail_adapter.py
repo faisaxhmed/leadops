@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from datetime import UTC, datetime
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,8 @@ class RawEmail(BaseModel):
     # Lowercase header name -> trimmed, lowercased value (at most 64 characters), or
     # "present" for list headers. Only names in AUTOMATION_HEADERS appear.
     automation_headers: dict[str, str] = {}
+    # The Reply-To header's addresses as written, not validated. Empty when absent.
+    reply_to: tuple[str, ...] = ()
 
 
 def automation_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -175,6 +177,9 @@ def parse_message(message: dict[str, Any]) -> RawEmail:
         received_at=datetime.fromtimestamp(int(message["internalDate"]) / 1000, tz=UTC),
         body_text=extract_body_text(payload),
         automation_headers=automation_headers(headers),
+        reply_to=tuple(
+            address for _, address in getaddresses([headers.get("reply-to", "")]) if address
+        ),
     )
 
 

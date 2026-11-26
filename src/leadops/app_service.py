@@ -37,6 +37,16 @@ order; the first that applies wins:
    proposals is needs_attention with manual_review, never done.
 row_id names the action the next step concerns, when there is one.
 
+The customer reply (a mail.create_reply_draft action, approved on its own) joins these
+rules without changing the CRM ones: rules 3 to 5 look at CRM actions only, and rule 2
+also covers reply problems (check_gmail for an unknown outcome, review_in_gmail,
+not_saved, retry_possible, saving_in_progress). After the CRM rules find nothing to
+decide, an open reply gives to_decide with review_reply (proposed or expired),
+save_reply (approved) or try_again (retry_allowed), and an eligible reply without a
+checked draft gives write_reply. needs_attention from rule 5 still comes first, except
+clarify_with_customer: the reply is how the customer is asked. A clarification
+enquiry whose reply was saved as a Gmail draft is done with resolution reply_saved.
+
 Decisions and execution:
 - approve(), reject(), revoke(): record a person's decision through the authorization
   service, bound to the full payload hash the person was shown.
@@ -79,7 +89,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from leadops import enquiries as enquiry_records
-from leadops import sync
+from leadops import replies, sync
 from leadops.actions import store
 from leadops.actions.authorization import (
     AuthorizationError,
@@ -89,7 +99,7 @@ from leadops.actions.authorization import (
     check_presented_hash,
     load_verified_action,
 )
-from leadops.actions.envelope import LeadAction, LeadRef, RecordRef
+from leadops.actions.envelope import REPLY_KIND, LeadAction, LeadRef, RecordRef, ReplyDraftAction
 from leadops.actions.executor import (
     KEY_CONFLICT_CODES,
     RETRYABLE_FAILURES,
@@ -232,16 +242,34 @@ class EnquiryView:
 # Action problems in order of urgency (rule 2 of the stage rules).
 _ATTENTION_ORDER = (
     "check_salesforce",
+    "check_gmail",
     "review_in_salesforce",
+    "review_in_gmail",
     "not_added",
+    "not_saved",
     "retry_possible",
     "adding_in_progress",
+    "saving_in_progress",
 )
 _TO_DECIDE = {
     "proposed": "approve",
     "expired": "approve_again",
     "approved": "add_to_salesforce",
     "retry_allowed": "try_again",
+}
+_REPLY_TO_DECIDE = {
+    "proposed": "review_reply",
+    "expired": "review_reply",
+    "approved": "save_reply",
+    "retry_allowed": "try_again",
+}
+# Reply problems, by the same status rules as CRM problems, worded for Gmail.
+_REPLY_ATTENTION = {
+    "check_salesforce": "check_gmail",
+    "review_in_salesforce": "review_in_gmail",
+    "not_added": "not_saved",
+    "retry_possible": "retry_possible",
+    "adding_in_progress": "saving_in_progress",
 }
 _NO_PROPOSAL_ATTENTION = {
     "needs_clarification": "clarify_with_customer",
@@ -269,7 +297,9 @@ def _attention(action: ActionSummary) -> str | None:
 
 
 def enquiry_stage(
-    record: enquiry_records.EnquiryRecord, actions: tuple[ActionSummary, ...]
+    record: enquiry_records.EnquiryRecord,
+    actions: tuple[ActionSummary, ...],
+    reply: replies.ReplyContext | None = None,
 ) -> EnquiryStage:
     """The stage of an enquiry; the rules are in the module docstring."""
     if record.processing_status == "failed":
@@ -277,18 +307,24 @@ def enquiry_stage(
         return EnquiryStage(
             "needs_attention", "processing_retrying" if retrying else "processing_failed"
         )
-    current = [action for action in actions if action.status != "superseded"]
+    everything = [action for action in actions if action.status != "superseded"]
     problems = []
-    for action in current:
+    for action in everything:
         step = _attention(action)
+        if step is not None and action.kind == REPLY_KIND:
+            step = _REPLY_ATTENTION[step]
         if step is not None:
             problems.append((_ATTENTION_ORDER.index(step), action.row_id, step))
     if problems:
         _, row_id, step = min(problems)
         return EnquiryStage("needs_attention", step, row_id)
+    current = [action for action in everything if action.kind != REPLY_KIND]
+    reply_step = _reply_step(reply, [a for a in everything if a.kind == REPLY_KIND])
     for action in current:
         if action.status in _TO_DECIDE:
             return EnquiryStage("to_decide", _TO_DECIDE[action.status], action.row_id)
+    if reply_step is not None and current:
+        return reply_step
     if current:
         succeeded = sum(action.status == "succeeded" for action in current)
         if succeeded == len(current):
@@ -298,7 +334,29 @@ def enquiry_stage(
         else:
             resolution = "declined"
         return EnquiryStage("done", None, resolution=resolution)
-    return _without_proposals(record)
+    base = _without_proposals(record)
+    asks_customer = base.next_step == "clarify_with_customer"
+    if base.stage == "needs_attention" and not asks_customer:
+        return base
+    if reply_step is not None:
+        return reply_step
+    saved = any(a.status == "succeeded" for a in everything if a.kind == REPLY_KIND)
+    if asks_customer and saved:
+        return EnquiryStage("done", None, resolution="reply_saved")
+    return base
+
+
+def _reply_step(
+    reply: replies.ReplyContext | None, actions: list[ActionSummary]
+) -> EnquiryStage | None:
+    """The open decision about the customer reply, if there is one."""
+    for action in actions:
+        if action.status in _REPLY_TO_DECIDE:
+            return EnquiryStage("to_decide", _REPLY_TO_DECIDE[action.status], action.row_id)
+    if actions or reply is None or reply.recipient is None:
+        return None
+    # Eligible for a reply, with no checked model draft: the person writes it.
+    return EnquiryStage("to_decide", "write_reply")
 
 
 def _without_proposals(record: enquiry_records.EnquiryRecord) -> EnquiryStage:
@@ -424,6 +482,9 @@ class AppService:
         except AuthorizationError as exc:
             raise ServiceError(exc.code, row_id) from None
         action, envelope = item.action, item.envelope
+        if isinstance(envelope, ReplyDraftAction):
+            # A reply has no Salesforce fields; it is shown through the enquiry's reply.
+            raise ServiceError("not_a_crm_action", row_id)
         basis = envelope.basis
         if isinstance(envelope, LeadAction):
             sobject: Literal["Lead", "Task"] = "Lead"
@@ -679,7 +740,10 @@ class AppService:
             raise ServiceError("invalid_plan")
         if enquiry_records.get(self._conn, enquiry_id) is None:
             raise ServiceError("not_found")
-        current = self._actions_for([enquiry_id]).get(enquiry_id, ())
+        # The plan covers the enquiry's CRM actions only; the reply is approved on its own.
+        current = tuple(
+            a for a in self._actions_for([enquiry_id]).get(enquiry_id, ()) if a.kind != REPLY_KIND
+        )
         open_rows = {a.row_id for a in current if a.status in _PLAN_OPEN}
         if any(a.status not in _PLAN_OPEN + _PLAN_FINISHED for a in current):
             raise ServiceError("plan_not_ready")
@@ -711,11 +775,14 @@ class AppService:
         return action
 
     def _views(self, records: tuple[enquiry_records.EnquiryRecord, ...]) -> tuple[EnquiryView, ...]:
-        actions = self._actions_for([record.gmail_id for record in records])
+        ids = [record.gmail_id for record in records]
+        actions = self._actions_for(ids)
+        contexts = replies.reply_contexts(self._conn, ids)
         views = []
         for record in records:
             found = actions.get(record.gmail_id, ())
-            views.append(EnquiryView(record, found, enquiry_stage(record, found)))
+            stage = enquiry_stage(record, found, contexts.get(record.gmail_id))
+            views.append(EnquiryView(record, found, stage))
         return tuple(views)
 
     def _actions_for(self, gmail_ids: list[str]) -> dict[str, tuple[ActionSummary, ...]]:

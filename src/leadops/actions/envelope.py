@@ -1,8 +1,9 @@
-"""Action envelopes: the exact content a person authorizes before a CRM write.
+"""Action envelopes: the exact content a person authorizes before a write.
 
 An envelope holds everything a write depends on: which action and version it is, the
-enquiry it came from, the Salesforce target, the field values to write, the CRM state
-the proposal relied on (basis) and review flags shown to the reviewer.
+enquiry it came from, the target, the values to write, what the proposal relied on
+(basis) and review flags shown to the reviewer. CRM actions write a Lead or Task to
+Salesforce; a reply action saves a Gmail draft and never sends it.
 
 canonical_json() turns an envelope into exactly one text, and payload_hash() is the
 SHA-256 of that text in UTF-8. An authorization is bound to that hash, so changing any
@@ -45,6 +46,12 @@ ENVELOPE_SCHEMA = "leadops.action/1"
 MAX_KEY_LENGTH = 64
 LEAD_KEY_PREFIX = "gmail:"
 TASK_KEY_PREFIX = "task:"
+DRAFT_KEY_PREFIX = "draft:"
+REPLY_KIND = "mail.create_reply_draft"
+# Reply drafts: an address fits an SMTP path; a body has room for a person's edits.
+MAX_REPLY_ADDRESS_LENGTH = 254
+MAX_REPLY_SUBJECT_LENGTH = 400
+MAX_REPLY_BODY_LENGTH = 10_000
 # Salesforce field lengths: Lead.FirstName 40, Lead.LastName 80, Lead.Company 255,
 # Lead.Email 80, Task.Subject 255.
 MAX_EMAIL_LENGTH = 80
@@ -58,6 +65,10 @@ _PERSON_PREFIXES = ("00Q", "003")
 _ANY_RECORD_PREFIXES = ("00Q", "003", "001")
 # Control, format, line and paragraph separator characters.
 _FORBIDDEN_CATEGORIES = {"Cc", "Cf", "Zl", "Zp"}
+# Gmail thread IDs and RFC 5322 Message-IDs as a reply references them.
+_THREAD_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_MESSAGE_ID_PATTERN = re.compile(r"<[^<>\s]{1,994}>")
+_CODE_PATTERN = re.compile(r"[a-z][a-z_]{0,63}")
 
 
 def _text(max_length: int) -> Callable[[str], str]:
@@ -85,6 +96,43 @@ def _email(value: str) -> str:
     if len(normalized) > MAX_EMAIL_LENGTH:
         raise ValueError(f"must be at most {MAX_EMAIL_LENGTH} characters")
     return normalized
+
+
+def _body(value: str) -> str:
+    """Plain text with line breaks: NFC, nothing invisible, no carriage returns."""
+    value = unicodedata.normalize("NFC", value)
+    if not value or value != value.strip():
+        raise ValueError("must not be empty or start or end with whitespace")
+    for char in value:
+        if char != "\n" and unicodedata.category(char) in _FORBIDDEN_CATEGORIES:
+            raise ValueError("must not contain control or invisible characters")
+    if len(value) > MAX_REPLY_BODY_LENGTH:
+        raise ValueError(f"must be at most {MAX_REPLY_BODY_LENGTH} characters")
+    return value
+
+
+def _reply_address(value: str) -> str:
+    """A valid address whose local part is ASCII: Gmail drafts to internationalized
+    local parts are untested, so they are never proposed."""
+    try:
+        address = parse_email(value)
+    except InvalidEmailError:
+        raise ValueError("is not a valid email address") from None
+    if address.requires_smtputf8:
+        raise ValueError("must have an ASCII local part")
+    normalized = unicodedata.normalize("NFC", address.normalized)
+    if len(normalized) > MAX_REPLY_ADDRESS_LENGTH:
+        raise ValueError(f"must be at most {MAX_REPLY_ADDRESS_LENGTH} characters")
+    return normalized
+
+
+def _pattern(pattern: re.Pattern[str], what: str) -> Callable[[str], str]:
+    def check(value: str) -> str:
+        if not pattern.fullmatch(value):
+            raise ValueError(f"is not a valid {what}")
+        return value
+
+    return check
 
 
 def _key(value: str) -> str:
@@ -133,6 +181,12 @@ def lead_key(enquiry_id: str) -> str:
 def task_key(action_id: UUID) -> str:
     """The LeadOps_Action_Key__c value for a follow-up task, the same for every version."""
     return TASK_KEY_PREFIX + action_id.hex
+
+
+def draft_key(action_id: UUID) -> str:
+    """The X-LeadOps-Action header value of a reply draft. The same for every version,
+    so reconciliation finds a draft whichever version created it."""
+    return DRAFT_KEY_PREFIX + action_id.hex
 
 
 class _Model(BaseModel):
@@ -273,11 +327,91 @@ class TaskAction(_EnvelopeBase):
         return self
 
 
-ActionEnvelope = Annotated[LeadAction | TaskAction, Field(discriminator="kind")]
+ReplyAddress = Annotated[str, AfterValidator(_reply_address)]
+ThreadId = Annotated[str, AfterValidator(_pattern(_THREAD_ID_PATTERN, "thread ID"))]
+MessageId = Annotated[str, AfterValidator(_pattern(_MESSAGE_ID_PATTERN, "Message-ID"))]
+Code = Annotated[str, AfterValidator(_pattern(_CODE_PATTERN, "code"))]
+ReplySource = Literal["ai", "edited", "manual"]
+RecipientSource = Literal["reply_to", "sender"]
+DraftKind = Literal["reply", "clarification"]
+# stated_email_differs: the customer wrote an address in the email that is not the
+# reply recipient; the reviewer decides whether to answer there instead, outside LeadOps.
+ReplyFlag = Literal["stated_email_differs"]
+
+
+class ReplyTarget(_Model):
+    """Where the draft goes: the Gmail thread and the message it answers."""
+
+    thread_id: ThreadId
+    in_reply_to: MessageId | None
+    key: Key
+
+
+class ReplyPayload(_Model):
+    """Exactly what the draft holds. Recipient and subject are fixed by LeadOps; only
+    the body may be edited, and every edit is a new version."""
+
+    to: ReplyAddress
+    subject: Annotated[str, AfterValidator(_text(MAX_REPLY_SUBJECT_LENGTH))]
+    body: Annotated[str, AfterValidator(_body)]
+
+
+class ReplyBasis(_Model):
+    """Who wrote the text and which check warnings the reviewer acknowledged. AI text is
+    stored only after passing every check, so it never carries warnings."""
+
+    source: ReplySource
+    draft_kind: DraftKind
+    recipient_source: RecipientSource
+    warnings: tuple[Code, ...]
+
+    @field_validator("warnings")
+    @classmethod
+    def sort_warnings(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("must not repeat a warning")
+        return tuple(sorted(value))
+
+    @model_validator(mode="after")
+    def check_source(self) -> "ReplyBasis":
+        if self.source == "ai" and self.warnings:
+            raise ValueError("AI text is stored only when it passed every check")
+        return self
+
+
+class ReplyDraftAction(_Model):
+    """Save one reply as a Gmail draft in the enquiry's thread. Never sends it."""
+
+    schema_version: Literal["leadops.action/1"]
+    action_id: UUID4
+    version: int = Field(ge=1, le=1000)
+    enquiry_id: EnquiryId
+    kind: Literal["mail.create_reply_draft"]
+    target: ReplyTarget
+    payload: ReplyPayload
+    basis: ReplyBasis
+    review_flags: tuple[ReplyFlag, ...]
+
+    @field_validator("review_flags")
+    @classmethod
+    def sort_flags(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("must not repeat a flag")
+        return tuple(sorted(value))
+
+    @model_validator(mode="after")
+    def check_consistency(self) -> "ReplyDraftAction":
+        if self.target.key != draft_key(self.action_id):
+            raise ValueError("target key must be derived from the action ID")
+        return self
+
+
+Envelope = LeadAction | TaskAction | ReplyDraftAction
+ActionEnvelope = Annotated[Envelope, Field(discriminator="kind")]
 _ENVELOPE = TypeAdapter(ActionEnvelope)
 
 
-def canonical_json(envelope: LeadAction | TaskAction) -> str:
+def canonical_json(envelope: Envelope) -> str:
     """The one canonical text of an envelope; see the module docstring."""
     return json.dumps(
         envelope.model_dump(mode="json"),
@@ -288,12 +422,12 @@ def canonical_json(envelope: LeadAction | TaskAction) -> str:
     )
 
 
-def payload_hash(envelope: LeadAction | TaskAction) -> str:
+def payload_hash(envelope: Envelope) -> str:
     """SHA-256 of the canonical text in UTF-8, as 64 lowercase hex characters."""
     return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
 
 
-def parse_canonical(text: str) -> LeadAction | TaskAction:
+def parse_canonical(text: str) -> Envelope:
     """Validate stored canonical text and return its envelope.
 
     Raises ValueError unless the text is a valid envelope written exactly in canonical

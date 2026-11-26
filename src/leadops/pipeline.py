@@ -83,6 +83,9 @@ class EnquiryResult(BaseModel):
     qualification: QualificationResult | None = None
     duplicates: DuplicateAssessment | None = None
     drafting: DraftOutcome | DraftSkip | None = None
+    # What the drafting model received, when a draft was planned: kept so a person's
+    # edits can be checked against the same customer statements.
+    draft_request: DraftRequest | None = None
     recommendations: RecommendationSet
 
 
@@ -127,6 +130,7 @@ async def process_enquiry(
             qualification=qualification,
             duplicates=duplicates,
             drafting=drafting,
+            draft_request=planned if isinstance(planned, DraftRequest) else None,
             recommendations=recommend(extraction, qualification, duplicates, drafting),
         )
     )

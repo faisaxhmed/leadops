@@ -18,7 +18,7 @@ from leadops.actions.envelope import (
     payload_hash,
 )
 
-from action_factories import ENQUIRY_ID, lead_envelope, task_envelope
+from action_factories import ENQUIRY_ID, lead_envelope, reply_envelope, task_envelope
 
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 TTL = timedelta(hours=24)
@@ -1023,5 +1023,91 @@ def test_a_version_4_database_gains_plan_runs_and_keeps_its_actions(db_path: Pat
         store.start_plan_run(upgraded, "e1", "faisa", [1], now=NOW)
     upgraded.close()
 
-    assert version == 5 == len(store.MIGRATIONS)
+    assert version == 6 == len(store.MIGRATIONS)
     assert _dump(db_path, ("actions", "action_events", "authorizations")) == before
+
+
+# --- Version 6: reply drafts ---------------------------------------------------------
+
+
+def test_a_version_5_database_accepts_reply_actions_and_keeps_its_rows(db_path: Path) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "MIGRATIONS", store.MIGRATIONS[:5])
+        conn = store.connect(db_path)
+        store.insert_proposal(conn, lead_envelope(), actor="p", now=NOW)
+        conn.close()
+    before = _dump(db_path, ("actions", "action_events", "authorizations"))
+
+    upgraded = store.connect(db_path)
+    assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+    upgraded.close()
+    assert _dump(db_path, ("actions", "action_events", "authorizations")) == before
+
+    again = store.connect(db_path)
+    row = store.insert_proposal(again, reply_envelope(), actor="p", now=NOW)
+    assert store.get_action(again, row).kind == "mail.create_reply_draft"
+    with pytest.raises(sqlite3.IntegrityError):
+        again.execute(
+            """INSERT INTO actions (action_id, version, enquiry_id, kind, idempotency_key,
+                   canonical_payload, payload_hash, status, last_actor, created_at, updated_at)
+               VALUES ('x', 1, 'e', 'mail.send', 'k', '{}', ?, 'proposed', 'p', 't', 't')""",
+            ("0" * 64,),
+        )
+    with pytest.raises(sqlite3.DatabaseError, match="never deleted"):
+        again.execute("DELETE FROM actions WHERE row_id = ?", (row,))
+    again.close()
+
+
+def test_the_kind_constraint_is_widened_exactly_once(db_path: Path) -> None:
+    conn = store.connect(db_path)
+    (sql,) = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'actions'"
+    ).fetchone()
+    assert sql.count("mail.create_reply_draft") == 1
+    assert "send" not in sql.replace("not_sent", "")
+    conn.close()
+
+
+def test_reply_contexts_cannot_be_changed_or_deleted(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """INSERT INTO reply_contexts (enquiry_id, thread_id, subject, recipient,
+               recipient_source, stated_email_differs, draft_kind, draft_request,
+               ai_draft_status, ai_violations, created_at)
+           VALUES ('e1', 't1', 'Re: Hi', 'a@b.no', 'sender', 0, 'reply', '{}', 'ok', '[]', 't')"""
+    )
+    with pytest.raises(sqlite3.DatabaseError, match="cannot be changed"):
+        conn.execute("UPDATE reply_contexts SET recipient = 'c@d.no'")
+    with pytest.raises(sqlite3.DatabaseError, match="cannot be deleted"):
+        conn.execute("DELETE FROM reply_contexts")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """INSERT INTO reply_contexts (enquiry_id, thread_id, subject, recipient,
+                   stated_email_differs, draft_kind, draft_request, ai_draft_status,
+                   ai_violations, created_at)
+               VALUES ('e2', 't', 'Re', 'a@b.no', 0, 'reply', '{}', 'ok', '[]', 't')"""
+        )
+
+
+def test_editing_a_reply_supersedes_its_approval(conn: sqlite3.Connection) -> None:
+    first = reply_envelope()
+    row = store.insert_proposal(conn, first, actor="p", now=NOW)
+    edited = reply_envelope(first.action_id, 2, body="Hello Ingrid,\n\nThanks.", source="edited")
+    new_row = store.supersede(conn, row, edited, actor="faisa", now=NOW)
+    assert store.get_action(conn, row).status == "superseded"
+    assert store.get_action(conn, new_row).status == "proposed"
+
+
+def test_a_new_reply_may_follow_only_declined_versions(conn: sqlite3.Connection) -> None:
+    first = reply_envelope()
+    row = store.insert_proposal(conn, first, actor="p", now=NOW)
+    manual = reply_envelope(first.action_id, 2, body="My own reply.", source="manual")
+    with pytest.raises(store.StateConflict):
+        store.insert_next_version(conn, manual, actor="faisa", now=NOW)
+    conn.execute(
+        "UPDATE actions SET status = 'rejected', last_actor = 'faisa' WHERE row_id = ?", (row,)
+    )
+    new_row = store.insert_next_version(conn, manual, actor="faisa", now=NOW)
+    assert store.get_action(conn, new_row).version == 2
+    with pytest.raises(ValueError, match="Only a reply"):
+        store.insert_next_version(conn, lead_envelope(), actor="faisa", now=NOW)

@@ -72,7 +72,10 @@ class World:
 
     def rows(self) -> tuple[int, int]:
         lead, task = (
-            row for (row,) in self.conn.execute("SELECT row_id FROM actions ORDER BY row_id")
+            row
+            for (row,) in self.conn.execute(
+                "SELECT row_id FROM actions WHERE kind LIKE 'crm.%' ORDER BY row_id"
+            )
         )
         return lead, task
 
