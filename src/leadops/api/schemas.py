@@ -28,6 +28,7 @@ from leadops.app_service import (
     RetryResult,
     Stage,
 )
+from leadops.metrics import OperationalMetrics, WindowMetrics
 from leadops.sync import SyncRun
 
 PayloadHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -505,3 +506,93 @@ class ReplyEnvelopeOut(_Response):
 class SaveReplyOut(_Response):
     report: ReportOut
     reply: ReplyOut
+
+
+# --- Operational metrics (GET /api/metrics) ---------------------------------------
+
+
+class LatencyOut(_Response):
+    """Processing time of processed enquiries: fetching the message and running the
+    pipeline, never human time. measured counts the enquiries that have a time."""
+
+    measured: int
+    mean_ms: float | None
+    median_ms: float | None
+
+
+class CostOut(_Response):
+    """Measured tokens and the AI cost estimated from them. Enquiries recorded before
+    measurements existed, or with attempts that failed before any model answered, are
+    not counted as zero: coverage says how many were measured, and partial is true when
+    the total leaves any enquiry or attempt out."""
+
+    enquiries: int
+    fully_measured: int
+    partly_measured: int
+    unmeasured: int
+    input_tokens: int
+    output_tokens: int
+    untracked_calls: int
+    estimated_cost_usd: float | None
+    cost_per_enquiry_usd: float | None
+    priced_enquiries: int
+    unpriced_enquiries: int
+    partial: bool
+
+
+class ActionOutcomesOut(_Response):
+    kind: str
+    succeeded: int
+    failed: int
+    blocked: int
+    uncertain: int
+    declined: int
+    pending: int
+
+
+class WindowMetricsOut(_Response):
+    since: str | None
+    processed: int
+    retrying: int
+    given_up: int
+    latency: LatencyOut
+    cost: CostOut
+    actions: list[ActionOutcomesOut]
+    extraction_blocked: int
+    ai_drafts_blocked: int
+
+    @classmethod
+    def of(cls, window: WindowMetrics) -> "WindowMetricsOut":
+        cost = window.cost
+        return cls(
+            since=window.since,
+            processed=window.processed,
+            retrying=window.retrying,
+            given_up=window.given_up,
+            latency=LatencyOut(**window.latency.__dict__),
+            cost=CostOut(**cost.__dict__, partial=cost.partial),
+            actions=[
+                ActionOutcomesOut(kind=kind, **outcomes)
+                for kind, outcomes in window.actions.items()
+            ],
+            extraction_blocked=window.extraction_blocked,
+            ai_drafts_blocked=window.ai_drafts_blocked,
+        )
+
+
+class MetricsOut(_Response):
+    """Measured operations. Cost is an estimate from measured tokens and price_basis."""
+
+    generated_at: str
+    price_basis: str
+    all_time: WindowMetricsOut
+    last_30_days: WindowMetricsOut
+
+    @classmethod
+    def of(cls, metrics: OperationalMetrics) -> "MetricsOut":
+        return cls(
+            generated_at=metrics.generated_at,
+            price_basis=metrics.price_basis,
+            all_time=WindowMetricsOut.of(metrics.all_time),
+            last_30_days=WindowMetricsOut.of(metrics.last_30_days),
+        )

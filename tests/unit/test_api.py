@@ -342,6 +342,33 @@ def test_requests_with_extra_fields_or_wrong_types_are_refused(
     assert world.dump() == before
 
 
+def test_metrics_report_both_windows_and_change_nothing(client: TestClient, world: World) -> None:
+    proposed(world)
+    before = world.dump()
+
+    response = client.get("/api/metrics")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"generated_at", "price_basis", "all_time", "last_30_days"}
+    assert "checked" in body["price_basis"]
+    for window in (body["all_time"], body["last_30_days"]):
+        assert set(window) == {
+            "since", "processed", "retrying", "given_up", "latency", "cost", "actions",
+            "extraction_blocked", "ai_drafts_blocked",
+        }  # fmt: skip
+        assert [item["kind"] for item in window["actions"]] == [
+            "crm.create_lead",
+            "crm.create_followup_task",
+            "mail.create_reply_draft",
+        ]
+        assert window["cost"]["estimated_cost_usd"] is None  # nothing measured yet
+    assert body["all_time"]["since"] is None
+    lead = body["all_time"]["actions"][0]
+    assert (lead["pending"], lead["succeeded"]) == (1, 0)
+    assert world.dump() == before
+
+
 def test_only_actions_plans_replies_and_sync_change_state(world: World) -> None:
     routes = {
         (method, route.path)

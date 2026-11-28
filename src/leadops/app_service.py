@@ -89,7 +89,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from leadops import enquiries as enquiry_records
-from leadops import replies, sync
+from leadops import metrics, replies, sync
 from leadops.actions import store
 from leadops.actions.authorization import (
     AuthorizationError,
@@ -573,6 +573,12 @@ class AppService:
             enquiries_given_up=given_up,
             enquiries_by_stage=tuple((stage, stages.count(stage)) for stage in STAGES),
             latest_sync=latest[0] if latest else None,
+        )
+
+    def metrics(self) -> metrics.OperationalMetrics:
+        """Operational measurements for all time and the last 30 days (read only)."""
+        return metrics.operational_metrics(
+            self._conn, self._clock(), enquiry_records.MAX_PROCESSING_ATTEMPTS
         )
 
     def enquiries(self, limit: int = 50) -> tuple[EnquiryView, ...]:

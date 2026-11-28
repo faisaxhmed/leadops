@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from leadops import replies
+from leadops import metrics, replies
 from leadops.actions import store
 from leadops.actions.proposals import (
     ProposalPlan,
@@ -216,8 +216,13 @@ def process_and_record(
     now: datetime,
     run_id: int | None = None,
     guard: Guard | None = None,
+    processing_ms: float | None = None,
 ) -> Recorded:
     """Store the proposed actions of a processed enquiry and its record, atomically.
+
+    The attempt's model usage (tokens per stage, from the result) and processing_ms (the
+    wall time the caller measured, if any) are added to the enquiry's measurements in
+    the same write; reading them never stops the record from being written.
 
     Everything is written in one transaction, which first runs guard (if given): the
     proposals, the reply context and reply proposal (processed enquiries only), and the
@@ -235,12 +240,19 @@ def process_and_record(
         if guard is not None:
             guard(conn)
         stored = store_proposals(conn=conn, plan=plan, actor=PROPOSER, now=now)
+        usage = metrics.processing_usage(result, processing_ms)
         if decided.kind == "retry":
-            record_failure(
-                conn, raw.gmail_id, decided.code or "retry", now=now, run_id=run_id, raw=raw
+            _write_failure(
+                conn,
+                raw.gmail_id,
+                decided.code or "retry",
+                now=now,
+                run_id=run_id,
+                raw=raw,
+                usage=usage,
             )
         else:
-            _record_processed(conn, outcome_fields(result, raw, plan), raw, now, run_id)
+            _record_processed(conn, outcome_fields(result, raw, plan), raw, now, run_id, usage)
             reply = replies.build_reply_plan(result, raw, now=now)
             if reply is not None:
                 replies.store_reply_plan(conn, reply, actor=PROPOSER, now=now)
@@ -248,21 +260,50 @@ def process_and_record(
 
 
 def _record_processed(
-    conn: sqlite3.Connection, fields: dict, raw: RawEmail, now: datetime, run_id: int | None
+    conn: sqlite3.Connection,
+    fields: dict,
+    raw: RawEmail,
+    now: datetime,
+    run_id: int | None,
+    usage: metrics.ProcessingUsage | None = None,
 ) -> None:
     at = store.timestamp(now)
+    measured = metrics.usage_columns(usage)
     names = list(fields)
     conn.execute(
-        f"""INSERT INTO enquiries (gmail_id, {", ".join(names)}, processing_status,
-                attempts, error_code, sync_run_id, first_seen_at, processed_at)
-            VALUES (?, {", ".join("?" for _ in names)}, 'processed', 1, NULL, ?, ?, ?)
+        f"""INSERT INTO enquiries (gmail_id, {", ".join(names)}, {", ".join(measured)},
+                processing_status, attempts, error_code, sync_run_id, first_seen_at,
+                processed_at)
+            VALUES (?, {", ".join("?" for _ in names)}, {", ".join("?" for _ in measured)},
+                'processed', 1, NULL, ?, ?, ?)
             ON CONFLICT (gmail_id) DO UPDATE SET
                 {", ".join(f"{name} = excluded.{name}" for name in names)},
+                {_USAGE_UPDATE},
                 processing_status = 'processed', attempts = attempts + 1,
                 error_code = NULL, sync_run_id = excluded.sync_run_id,
                 processed_at = excluded.processed_at""",
-        (raw.gmail_id, *fields.values(), run_id, at, at),
+        (raw.gmail_id, *fields.values(), *measured.values(), run_id, at, at),
     )
+
+
+# One more attempt: its token counts are added, its wall time replaces the last one
+# (None when it was not measured), and a model name is kept until a newer one is known.
+_USAGE_SUMS = (
+    "measured_attempts",
+    "extraction_input_tokens",
+    "extraction_output_tokens",
+    "drafting_input_tokens",
+    "drafting_output_tokens",
+    "untracked_calls",
+)
+_USAGE_UPDATE = ", ".join(
+    [
+        "processing_ms = excluded.processing_ms",
+        *(f"{name} = {name} + excluded.{name}" for name in _USAGE_SUMS),
+        "extraction_model = coalesce(excluded.extraction_model, extraction_model)",
+        "drafting_model = coalesce(excluded.drafting_model, drafting_model)",
+    ]
+)
 
 
 def record_failure(
@@ -280,9 +321,27 @@ def record_failure(
     With the message given, its thread, sender, subject and received time are kept so
     the failure can be shown; otherwise earlier values stay. A processed record is never
     turned into a failure. guard (if given) runs first in the same transaction; if it
-    raises, nothing is written.
+    raises, nothing is written. An attempt that failed before producing a result has no
+    usage, so it is counted as an unmeasured attempt.
     """
+    with store.transaction(conn):
+        if guard is not None:
+            guard(conn)
+        _write_failure(conn, gmail_id, error_code, now=now, run_id=run_id, raw=raw)
+
+
+def _write_failure(
+    conn: sqlite3.Connection,
+    gmail_id: str,
+    error_code: str,
+    *,
+    now: datetime,
+    run_id: int | None,
+    raw: RawEmail | None,
+    usage: metrics.ProcessingUsage | None = None,
+) -> None:
     at = store.timestamp(now)
+    measured = metrics.usage_columns(usage)
     envelope = (
         (
             raw.thread_id,
@@ -293,24 +352,22 @@ def record_failure(
         if raw is not None
         else (None, None, None, None)
     )
-    with store.transaction(conn):
-        if guard is not None:
-            guard(conn)
-        conn.execute(
-            """INSERT INTO enquiries (gmail_id, thread_id, sender, subject, received_at,
-                   processing_status, attempts, error_code, sync_run_id, first_seen_at,
-                   processed_at)
-               VALUES (?, ?, ?, ?, ?, 'failed', 1, ?, ?, ?, ?)
-               ON CONFLICT (gmail_id) DO UPDATE SET
-                   thread_id = coalesce(excluded.thread_id, thread_id),
-                   sender = coalesce(excluded.sender, sender),
-                   subject = coalesce(excluded.subject, subject),
-                   received_at = coalesce(excluded.received_at, received_at),
-                   attempts = attempts + 1, error_code = excluded.error_code,
-                   sync_run_id = excluded.sync_run_id, processed_at = excluded.processed_at
-               WHERE processing_status = 'failed'""",
-            (gmail_id, *envelope, error_code[:64], run_id, at, at),
-        )
+    conn.execute(
+        f"""INSERT INTO enquiries (gmail_id, thread_id, sender, subject, received_at,
+               {", ".join(measured)}, processing_status, attempts, error_code,
+               sync_run_id, first_seen_at, processed_at)
+           VALUES (?, ?, ?, ?, ?, {", ".join("?" for _ in measured)}, 'failed', 1, ?, ?, ?, ?)
+           ON CONFLICT (gmail_id) DO UPDATE SET
+               thread_id = coalesce(excluded.thread_id, thread_id),
+               sender = coalesce(excluded.sender, sender),
+               subject = coalesce(excluded.subject, subject),
+               received_at = coalesce(excluded.received_at, received_at),
+               {_USAGE_UPDATE},
+               attempts = attempts + 1, error_code = excluded.error_code,
+               sync_run_id = excluded.sync_run_id, processed_at = excluded.processed_at
+           WHERE processing_status = 'failed'""",
+        (gmail_id, *envelope, *measured.values(), error_code[:64], run_id, at, at),
+    )
 
 
 def needs_processing(conn: sqlite3.Connection, gmail_ids: Iterable[str]) -> list[str]:

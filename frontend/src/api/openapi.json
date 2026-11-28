@@ -183,6 +183,49 @@
         "title": "ActionDetailOut",
         "type": "object"
       },
+      "ActionOutcomesOut": {
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
+          "declined": {
+            "title": "Declined",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "uncertain": {
+            "title": "Uncertain",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "succeeded",
+          "failed",
+          "blocked",
+          "uncertain",
+          "declined",
+          "pending"
+        ],
+        "title": "ActionOutcomesOut",
+        "type": "object"
+      },
       "ActionStateOut": {
         "description": "The action after a decision that has no other result (reject, revoke).",
         "properties": {
@@ -430,6 +473,89 @@
           "reviewer_id"
         ],
         "title": "ComposeReplyRequest",
+        "type": "object"
+      },
+      "CostOut": {
+        "description": "Measured tokens and the AI cost estimated from them. Enquiries recorded before\nmeasurements existed, or with attempts that failed before any model answered, are\nnot counted as zero: coverage says how many were measured, and partial is true when\nthe total leaves any enquiry or attempt out.",
+        "properties": {
+          "cost_per_enquiry_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Per Enquiry Usd"
+          },
+          "enquiries": {
+            "title": "Enquiries",
+            "type": "integer"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "fully_measured": {
+            "title": "Fully Measured",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "partly_measured": {
+            "title": "Partly Measured",
+            "type": "integer"
+          },
+          "priced_enquiries": {
+            "title": "Priced Enquiries",
+            "type": "integer"
+          },
+          "unmeasured": {
+            "title": "Unmeasured",
+            "type": "integer"
+          },
+          "unpriced_enquiries": {
+            "title": "Unpriced Enquiries",
+            "type": "integer"
+          },
+          "untracked_calls": {
+            "title": "Untracked Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enquiries",
+          "fully_measured",
+          "partly_measured",
+          "unmeasured",
+          "input_tokens",
+          "output_tokens",
+          "untracked_calls",
+          "estimated_cost_usd",
+          "cost_per_enquiry_usd",
+          "priced_enquiries",
+          "unpriced_enquiries",
+          "partial"
+        ],
+        "title": "CostOut",
         "type": "object"
       },
       "DecisionRequest": {
@@ -964,6 +1090,71 @@
           "at"
         ],
         "title": "HistoryEventOut",
+        "type": "object"
+      },
+      "LatencyOut": {
+        "description": "Processing time of processed enquiries: fetching the message and running the\npipeline, never human time. measured counts the enquiries that have a time.",
+        "properties": {
+          "mean_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Ms"
+          },
+          "measured": {
+            "title": "Measured",
+            "type": "integer"
+          },
+          "median_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Ms"
+          }
+        },
+        "required": [
+          "measured",
+          "mean_ms",
+          "median_ms"
+        ],
+        "title": "LatencyOut",
+        "type": "object"
+      },
+      "MetricsOut": {
+        "description": "Measured operations. Cost is an estimate from measured tokens and price_basis.",
+        "properties": {
+          "all_time": {
+            "$ref": "#/components/schemas/WindowMetricsOut"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "last_30_days": {
+            "$ref": "#/components/schemas/WindowMetricsOut"
+          },
+          "price_basis": {
+            "title": "Price Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "price_basis",
+          "all_time",
+          "last_30_days"
+        ],
+        "title": "MetricsOut",
         "type": "object"
       },
       "OverviewOut": {
@@ -1735,6 +1926,67 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WindowMetricsOut": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionOutcomesOut"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "ai_drafts_blocked": {
+            "title": "Ai Drafts Blocked",
+            "type": "integer"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/CostOut"
+          },
+          "extraction_blocked": {
+            "title": "Extraction Blocked",
+            "type": "integer"
+          },
+          "given_up": {
+            "title": "Given Up",
+            "type": "integer"
+          },
+          "latency": {
+            "$ref": "#/components/schemas/LatencyOut"
+          },
+          "processed": {
+            "title": "Processed",
+            "type": "integer"
+          },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          }
+        },
+        "required": [
+          "since",
+          "processed",
+          "retrying",
+          "given_up",
+          "latency",
+          "cost",
+          "actions",
+          "extraction_blocked",
+          "ai_drafts_blocked"
+        ],
+        "title": "WindowMetricsOut",
         "type": "object"
       }
     }
@@ -2554,6 +2806,24 @@
           }
         },
         "summary": "Save Reply"
+      }
+    },
+    "/api/metrics": {
+      "get": {
+        "operationId": "operational_metrics_api_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Operational Metrics"
       }
     },
     "/api/overview": {

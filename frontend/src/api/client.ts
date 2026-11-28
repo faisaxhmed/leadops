@@ -8,6 +8,7 @@ export type Stage = Enquiry["stage"];
 export type Reply = components["schemas"]["ReplyOut"];
 export type ReplyVersion = components["schemas"]["ReplyVersionOut"];
 export type SaveReplyResult = components["schemas"]["SaveReplyOut"];
+export type Metrics = components["schemas"]["MetricsOut"];
 
 /** The action kind of a customer reply saved as a Gmail draft (never sent). */
 export const REPLY_KIND = "mail.create_reply_draft";
@@ -72,6 +73,7 @@ export function postJson<T>(path: string, body: unknown): Promise<T> {
 
 export const api = {
   overview: () => getJson<Overview>("/api/overview"),
+  metrics: () => getJson<Metrics>("/api/metrics"),
   enquiries: (limit = 200) => getJson<Enquiry[]>(`/api/enquiries?limit=${limit}`),
   syncRuns: (limit = 20) => getJson<SyncRun[]>(`/api/sync/runs?limit=${limit}`),
   syncRun: (runId: number) => getJson<SyncRun>(`/api/sync/runs/${runId}`),

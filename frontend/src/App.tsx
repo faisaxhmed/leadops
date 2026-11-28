@@ -7,6 +7,7 @@ import { ActivityScreen } from "./screens/Activity";
 import { EnquiriesScreen } from "./screens/Enquiries";
 import { NotBuiltScreen } from "./screens/NotBuilt";
 import { OverviewScreen } from "./screens/Overview";
+import { PerformanceScreen } from "./screens/Performance";
 import { ReviewScreen } from "./screens/Review";
 import { SetupScreen } from "./screens/Setup";
 
@@ -33,6 +34,7 @@ function Screens({ reviewer }: { reviewer: Reviewer }) {
       <Route path="/enquiries" element={<EnquiriesScreen reviewer={reviewer} />} />
       <Route path="/enquiries/:gmailId" element={<ReviewScreen reviewer={reviewer} />} />
       <Route path="/activity" element={<ActivityScreen reviewer={reviewer} />} />
+      <Route path="/performance" element={<PerformanceScreen reviewer={reviewer} />} />
       <Route path="*" element={<NotBuiltScreen what="This page" />} />
     </Routes>
   );

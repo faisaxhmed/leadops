@@ -12,7 +12,7 @@ export function TopBar({
   onSync,
   now,
 }: {
-  active: "overview" | "enquiries" | "activity";
+  active: "overview" | "enquiries" | "activity" | "performance";
   runs: SyncRun[] | null;
   sync: SyncState;
   onSync: () => Promise<void>;
@@ -40,6 +40,13 @@ export function TopBar({
           </Link>
           <Link to="/activity" className="topbar__link" aria-current={active === "activity" ? "page" : undefined}>
             Activity
+          </Link>
+          <Link
+            to="/performance"
+            className="topbar__link"
+            aria-current={active === "performance" ? "page" : undefined}
+          >
+            Performance
           </Link>
         </nav>
       </div>

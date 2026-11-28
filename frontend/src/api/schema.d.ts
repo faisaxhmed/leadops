@@ -303,6 +303,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Operational Metrics */
+        get: operations["operational_metrics_api_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/overview": {
         parameters: {
             query?: never;
@@ -429,6 +446,23 @@ export interface components {
             version: number;
             who: components["schemas"]["TaskWhoOut"] | null;
         };
+        /** ActionOutcomesOut */
+        ActionOutcomesOut: {
+            /** Blocked */
+            blocked: number;
+            /** Declined */
+            declined: number;
+            /** Failed */
+            failed: number;
+            /** Kind */
+            kind: string;
+            /** Pending */
+            pending: number;
+            /** Succeeded */
+            succeeded: number;
+            /** Uncertain */
+            uncertain: number;
+        };
         /**
          * ActionStateOut
          * @description The action after a decision that has no other result (reject, revoke).
@@ -513,6 +547,39 @@ export interface components {
             body: string;
             /** Reviewer Id */
             reviewer_id: string;
+        };
+        /**
+         * CostOut
+         * @description Measured tokens and the AI cost estimated from them. Enquiries recorded before
+         *     measurements existed, or with attempts that failed before any model answered, are
+         *     not counted as zero: coverage says how many were measured, and partial is true when
+         *     the total leaves any enquiry or attempt out.
+         */
+        CostOut: {
+            /** Cost Per Enquiry Usd */
+            cost_per_enquiry_usd: number | null;
+            /** Enquiries */
+            enquiries: number;
+            /** Estimated Cost Usd */
+            estimated_cost_usd: number | null;
+            /** Fully Measured */
+            fully_measured: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Partial */
+            partial: boolean;
+            /** Partly Measured */
+            partly_measured: number;
+            /** Priced Enquiries */
+            priced_enquiries: number;
+            /** Unmeasured */
+            unmeasured: number;
+            /** Unpriced Enquiries */
+            unpriced_enquiries: number;
+            /** Untracked Calls */
+            untracked_calls: number;
         };
         /**
          * DecisionRequest
@@ -648,6 +715,31 @@ export interface components {
             from_status: string | null;
             /** To Status */
             to_status: string;
+        };
+        /**
+         * LatencyOut
+         * @description Processing time of processed enquiries: fetching the message and running the
+         *     pipeline, never human time. measured counts the enquiries that have a time.
+         */
+        LatencyOut: {
+            /** Mean Ms */
+            mean_ms: number | null;
+            /** Measured */
+            measured: number;
+            /** Median Ms */
+            median_ms: number | null;
+        };
+        /**
+         * MetricsOut
+         * @description Measured operations. Cost is an estimate from measured tokens and price_basis.
+         */
+        MetricsOut: {
+            all_time: components["schemas"]["WindowMetricsOut"];
+            /** Generated At */
+            generated_at: string;
+            last_30_days: components["schemas"]["WindowMetricsOut"];
+            /** Price Basis */
+            price_basis: string;
         };
         /** OverviewOut */
         OverviewOut: {
@@ -905,6 +997,25 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** WindowMetricsOut */
+        WindowMetricsOut: {
+            /** Actions */
+            actions: components["schemas"]["ActionOutcomesOut"][];
+            /** Ai Drafts Blocked */
+            ai_drafts_blocked: number;
+            cost: components["schemas"]["CostOut"];
+            /** Extraction Blocked */
+            extraction_blocked: number;
+            /** Given Up */
+            given_up: number;
+            latency: components["schemas"]["LatencyOut"];
+            /** Processed */
+            processed: number;
+            /** Retrying */
+            retrying: number;
+            /** Since */
+            since: string | null;
         };
     };
     responses: never;
@@ -1480,6 +1591,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    operational_metrics_api_metrics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricsOut"];
                 };
             };
         };

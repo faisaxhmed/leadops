@@ -439,6 +439,23 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+# Version 7: operational measurements per enquiry. Token counts are summed over every
+# processing attempt that produced a result (failed, retried attempts included);
+# processing_ms is the latest attempt's wall time; measured_attempts says how many of
+# the enquiry's attempts were measured. Existing rows keep 0 measured attempts, so a
+# record from before measurements existed is never read as costing nothing.
+_SCHEMA_V7 = """
+ALTER TABLE enquiries ADD COLUMN processing_ms REAL;
+ALTER TABLE enquiries ADD COLUMN measured_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN extraction_input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN extraction_output_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN drafting_input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN drafting_output_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN untracked_calls INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE enquiries ADD COLUMN extraction_model TEXT;
+ALTER TABLE enquiries ADD COLUMN drafting_model TEXT;
+"""
+
 Migration = str | Callable[[sqlite3.Connection], None]
 MIGRATIONS: tuple[Migration, ...] = (
     _SCHEMA_V1,
@@ -447,6 +464,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     _SCHEMA_V4,
     _SCHEMA_V5,
     _migrate_v6,
+    _SCHEMA_V7,
 )
 
 

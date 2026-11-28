@@ -73,6 +73,7 @@ from leadops.api.schemas import (
     ErrorBody,
     ErrorResponse,
     GrantOut,
+    MetricsOut,
     OverviewOut,
     PlanOut,
     PlanRequest,
@@ -287,6 +288,10 @@ def create_app(
     @app.get("/api/overview", response_model=OverviewOut)
     async def overview(conn: Connection) -> OverviewOut:
         return OverviewOut.of(service(conn).overview())
+
+    @app.get("/api/metrics", response_model=MetricsOut)
+    async def operational_metrics(conn: Connection) -> MetricsOut:
+        return MetricsOut.of(service(conn, prepared=False).metrics())
 
     @app.get("/api/enquiries", response_model=list[EnquiryOut])
     async def list_enquiries(

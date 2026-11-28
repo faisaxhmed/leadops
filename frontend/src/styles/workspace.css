@@ -613,7 +613,13 @@
   }
 
   .topbar__left {
-    gap: 21px;
+    flex-wrap: wrap;
+    gap: 10px 21px;
+  }
+
+  .topbar__nav {
+    flex-wrap: wrap;
+    gap: 8px 18px;
   }
 
   .workspace__main {
@@ -702,4 +708,321 @@
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* Performance page */
+
+.performance {
+  max-width: 920px;
+}
+
+.perf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 48px;
+}
+
+.perf-section + .perf-section {
+  margin-top: 64px;
+  padding-top: 40px;
+  border-top: 1px solid var(--hairline);
+}
+
+.perf-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.perf-section__titles {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.perf-section__title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 28.5px;
+  letter-spacing: -0.01em;
+}
+
+/* Says what kind of figure a section holds: measured (mist, neutral information) or
+   an illustrative estimate (grey). */
+.perf-tag {
+  display: inline-flex;
+  padding: 3px 9px;
+  border-radius: 749px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 13.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.perf-tag--measured {
+  background: var(--medium-bg);
+  color: var(--medium-text);
+}
+
+.perf-tag--illustrative {
+  border: 1px dashed var(--muted-on-ink);
+  color: var(--low-text);
+}
+
+.perf-coverage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--mist);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.perf-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.perf-notes__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.perf-notes__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 72ch;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18.5px;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+
+.perf-notes__list li::marker {
+  color: var(--low-dot);
+}
+
+/* Performance: measured figures (neutral colours only) */
+
+.window-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: 749px;
+}
+
+.window-switch__option {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 749px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13.5px;
+  cursor: pointer;
+}
+
+.window-switch__option:hover {
+  color: var(--ink);
+}
+
+.window-switch__option[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--oat);
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px 15px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 1px 0 #1526380f;
+}
+
+.metric__label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13.5px;
+}
+
+.metric__value {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 28.5px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric__detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+}
+
+.metric-table-wrap {
+  overflow-x: auto;
+  padding: 2px 16px 6px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 1px 0 #1526380f;
+}
+
+.metric-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 16.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-table__caption {
+  padding: 12px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13.5px;
+  text-align: left;
+}
+
+.metric-table th,
+.metric-table td {
+  padding: 7px 0 7px 14px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.metric-table thead th {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: help;
+}
+
+.metric-table thead th:first-child {
+  cursor: auto;
+}
+
+.metric-table tbody tr {
+  border-top: 1px solid var(--hairline);
+}
+
+.metric-table tbody th {
+  padding-left: 0;
+  font-weight: 600;
+  text-align: left;
+}
+
+.metric-table__zero {
+  color: var(--low-dot);
+}
+
+/* Potential business value: dashed and on the page background, so it never reads as
+   one of the measured cards above. */
+
+.scenario-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+  border: 1px dashed var(--muted-on-ink);
+  border-radius: 12px;
+}
+
+.scenario-card__text {
+  max-width: 72ch;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 19.5px;
+}
+
+.scenario-card__text strong {
+  font-weight: 700;
+}
+
+.scenario-card__calc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 28px;
+}
+
+.scenario-card__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13.5px;
+}
+
+.scenario-card__field input {
+  width: 140px;
+  padding: 8px 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.scenario-card__result {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.scenario-card__result-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13.5px;
+}
+
+.scenario-card__result-value {
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }

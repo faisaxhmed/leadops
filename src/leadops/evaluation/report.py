@@ -16,6 +16,7 @@ from typing import Any
 
 from leadops.evaluation.metrics import ConfusionMatrix, Ratio, accuracy, binary_counts, summary
 from leadops.evaluation.runner import CaseRun, api_failures, infrastructure_failure
+from leadops.metrics import PRICES_PER_MTOK, token_cost
 
 STAGES = (
     "extraction",
@@ -113,12 +114,6 @@ def _completed(runs: Iterable[CaseRun]) -> list[CaseRun]:
     return [run for run in runs if run.error is None and infrastructure_failure(run) is None]
 
 
-# USD per million tokens, standard Claude API rates for prompts up to 100,000 tokens
-# (pricing page checked 2026-11-26). Thinking tokens are billed as output tokens.
-# A model missing here gets no cost estimate rather than a guessed one.
-PRICES_PER_MTOK: dict[str, tuple[float, float]] = {"claude-haiku-5-5": (0.10, 0.50)}
-
-
 def estimated_cost(usage: dict[str, Any]) -> float | None:
     """Estimated USD for one case from its recorded tokens; None when tokens were not
     measured or a model has no listed price."""
@@ -130,10 +125,10 @@ def estimated_cost(usage: dict[str, Any]) -> float | None:
         if tokens_in is None and tokens_out is None:
             continue
         models = usage.get(f"{stage}_models") or []
-        if len(models) != 1 or models[0] not in PRICES_PER_MTOK:
+        cost = token_cost(models[0], tokens_in or 0, tokens_out or 0) if len(models) == 1 else None
+        if cost is None:
             return None
-        price_in, price_out = PRICES_PER_MTOK[models[0]]
-        total += ((tokens_in or 0) * price_in + (tokens_out or 0) * price_out) / 1_000_000
+        total += cost
         measured = True
     return total if measured else None
 

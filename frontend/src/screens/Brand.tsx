@@ -21,6 +21,9 @@ export function MainNav({ active }: { active: "overview" | "enquiries" }) {
       <Link to="/activity" className="main-nav__link">
         Activity
       </Link>
+      <Link to="/performance" className="main-nav__link">
+        Performance
+      </Link>
     </nav>
   );
 }

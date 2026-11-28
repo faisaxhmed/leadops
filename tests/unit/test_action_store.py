@@ -1023,7 +1023,7 @@ def test_a_version_4_database_gains_plan_runs_and_keeps_its_actions(db_path: Pat
         store.start_plan_run(upgraded, "e1", "faisa", [1], now=NOW)
     upgraded.close()
 
-    assert version == 6 == len(store.MIGRATIONS)
+    assert version == len(store.MIGRATIONS)
     assert _dump(db_path, ("actions", "action_events", "authorizations")) == before
 
 
@@ -1057,6 +1057,35 @@ def test_a_version_5_database_accepts_reply_actions_and_keeps_its_rows(db_path: 
     with pytest.raises(sqlite3.DatabaseError, match="never deleted"):
         again.execute("DELETE FROM actions WHERE row_id = ?", (row,))
     again.close()
+
+
+def test_a_version_6_database_keeps_its_enquiries_as_unmeasured(db_path: Path) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store, "MIGRATIONS", store.MIGRATIONS[:6])
+        conn = store.connect(db_path)
+        conn.execute(
+            """INSERT INTO enquiries (gmail_id, processing_status, attempts, priority,
+                   first_seen_at, processed_at)
+               VALUES ('old1', 'processed', 2, 'high', 'x', 'x')"""
+        )
+        store.insert_proposal(conn, lead_envelope(), actor="p", now=NOW)
+        conn.close()
+    before = _dump(db_path, ("actions", "action_events"))
+
+    upgraded = store.connect(db_path)
+    row = upgraded.execute(
+        """SELECT attempts, priority, processing_ms, measured_attempts,
+                  extraction_input_tokens, drafting_output_tokens, untracked_calls,
+                  extraction_model FROM enquiries WHERE gmail_id = 'old1'"""
+    ).fetchone()
+    version = upgraded.execute("PRAGMA user_version").fetchone()[0]
+    assert upgraded.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    upgraded.close()
+
+    # No processing time and no measured attempt: read as unmeasured, never as zero cost.
+    assert row == (2, "high", None, 0, 0, 0, 0, None)
+    assert version == 7 == len(store.MIGRATIONS)
+    assert _dump(db_path, ("actions", "action_events")) == before
 
 
 def test_the_kind_constraint_is_widened_exactly_once(db_path: Path) -> None:

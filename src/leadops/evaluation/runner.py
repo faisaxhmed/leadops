@@ -52,6 +52,7 @@ from leadops.evaluation.scoring import (
 from leadops.evaluation.simulated_crm import SimulatedCrmSession
 from leadops.extraction_model import ExtractionModel
 from leadops.integrations.gmail_adapter import RawEmail
+from leadops.metrics import stage_usage
 from leadops.pipeline import EnquiryResult, process_enquiry
 
 Mode = Literal["gold", "model"]
@@ -221,21 +222,22 @@ def usage_of(result: EnquiryResult, elapsed_ms: float, mode: Mode) -> dict[str, 
     extraction = result.extraction.attempts
     drafting = result.drafting.attempts if isinstance(result.drafting, DraftOutcome) else ()
     measured = mode == "model"
+    # Token sums are the application's (leadops.metrics), so a run and the app agree.
+    ext, dra = stage_usage(extraction), stage_usage(drafting)
 
-    def tokens(records: Sequence[Any], name: str) -> int | None:
-        values = [getattr(r, name) for r in records if getattr(r, name) is not None]
-        return sum(values) if measured and values else None
+    def tokens(value: int | None) -> int | None:
+        return value if measured else None
 
     return {
         "elapsed_ms": elapsed_ms,
         "extraction_attempts": len(extraction),
         "extraction_latency_ms": sum(r.latency_ms for r in extraction),
-        "extraction_input_tokens": tokens(extraction, "input_tokens"),
-        "extraction_output_tokens": tokens(extraction, "output_tokens"),
+        "extraction_input_tokens": tokens(ext.input_tokens),
+        "extraction_output_tokens": tokens(ext.output_tokens),
         "drafting_attempts": len(drafting),
         "drafting_latency_ms": sum(r.latency_ms for r in drafting),
-        "drafting_input_tokens": tokens(drafting, "input_tokens"),
-        "drafting_output_tokens": tokens(drafting, "output_tokens"),
+        "drafting_input_tokens": tokens(dra.input_tokens),
+        "drafting_output_tokens": tokens(dra.output_tokens),
         "extraction_models": sorted({r.model for r in extraction if r.model}),
         "drafting_models": sorted({r.model for r in drafting if r.model}),
     }

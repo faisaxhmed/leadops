@@ -50,6 +50,7 @@ actions. It never approves, executes or writes to Salesforce.
 """
 
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -220,11 +221,20 @@ class SyncService:
     async def _one(self, run_id: int, gmail_id: str, counts: dict[str, int]) -> None:
         owned = self._owned(run_id)
         try:
+            started = time.perf_counter()
             result, raw = await self._waiting(run_id, self._process, gmail_id)
+            # Fetching the message and running the pipeline: no human time is included.
+            elapsed_ms = (time.perf_counter() - started) * 1000
             if raw.gmail_id != gmail_id:
                 raise ValueError("the processed message is not the one requested")
             recorded = enquiries.process_and_record(
-                self._conn, result, raw, now=self._clock(), run_id=run_id, guard=owned
+                self._conn,
+                result,
+                raw,
+                now=self._clock(),
+                run_id=run_id,
+                guard=owned,
+                processing_ms=elapsed_ms,
             )
         except _RunEnded:
             raise

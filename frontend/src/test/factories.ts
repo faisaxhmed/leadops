@@ -1,4 +1,4 @@
-import type { ActionSummary, Enquiry, Overview, SyncRun } from "../api/client";
+import type { ActionSummary, Enquiry, Metrics, Overview, SyncRun } from "../api/client";
 
 export function action(overrides: Partial<ActionSummary> = {}): ActionSummary {
   return {
@@ -93,6 +93,52 @@ export function overview(toDecide: number, overrides: Partial<Overview> = {}): O
     ],
     latest_sync: null,
     sync_running: false,
+    ...overrides,
+  };
+}
+
+type WindowMetrics = Metrics["all_time"];
+
+const NO_OUTCOMES = { succeeded: 0, failed: 0, blocked: 0, uncertain: 0, declined: 0, pending: 0 };
+
+export function metricsWindow(overrides: Partial<WindowMetrics> = {}): WindowMetrics {
+  return {
+    since: null,
+    processed: 0,
+    retrying: 0,
+    given_up: 0,
+    latency: { measured: 0, mean_ms: null, median_ms: null },
+    cost: {
+      enquiries: 0,
+      fully_measured: 0,
+      partly_measured: 0,
+      unmeasured: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      untracked_calls: 0,
+      estimated_cost_usd: null,
+      cost_per_enquiry_usd: null,
+      priced_enquiries: 0,
+      unpriced_enquiries: 0,
+      partial: false,
+    },
+    actions: ["crm.create_lead", "crm.create_followup_task", "mail.create_reply_draft"].map((kind) => ({
+      kind,
+      ...NO_OUTCOMES,
+    })),
+    extraction_blocked: 0,
+    ai_drafts_blocked: 0,
+    ...overrides,
+  };
+}
+
+export function metrics(overrides: Partial<Metrics> = {}): Metrics {
+  return {
+    generated_at: "2026-11-21T08:30:00.000000Z",
+    price_basis:
+      "USD per million tokens (Claude API pricing page, checked 2026-11-26): claude-haiku-5-5 0.1 input / 0.5 output",
+    all_time: metricsWindow(),
+    last_30_days: metricsWindow({ since: "2026-10-22T08:30:00.000000Z" }),
     ...overrides,
   };
 }

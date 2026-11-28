@@ -31,6 +31,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -142,7 +143,9 @@ def cmd_inbox(rt: Runtime, args: argparse.Namespace) -> None:
 
 
 def cmd_process(rt: Runtime, args: argparse.Namespace) -> None:
+    started = time.perf_counter()
     result, raw = anyio.run(rt.process, args.gmail_id)
+    elapsed_ms = (time.perf_counter() - started) * 1000
     out = rt.out
     print(f"Enquiry {result.gmail_id}", file=out)
     extraction = result.extraction
@@ -158,7 +161,9 @@ def cmd_process(rt: Runtime, args: argparse.Namespace) -> None:
         file=out,
     )
     print(f"  recommendations: {', '.join(result.recommendations.actions)}", file=out)
-    recorded = enquiries.process_and_record(rt.conn, result, raw, now=rt.clock())
+    recorded = enquiries.process_and_record(
+        rt.conn, result, raw, now=rt.clock(), processing_ms=elapsed_ms
+    )
     plan, stored = recorded.plan, recorded.stored
     for label, row, skip in (
         ("Lead", stored.lead_row, plan.lead_skip),
