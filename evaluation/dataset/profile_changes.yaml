@@ -1,0 +1,17 @@
+# Rule changes made to the business profile after labels were written. Labels and the
+# fingerprint in each dataset file are never changed to follow these; a run may evaluate
+# the changed profile against the original labels only when every change between them
+# is named with --accept-profile-change, and the run records which. See README.md,
+# "Profile changes after labelling".
+changes:
+  - id: office-cleaning-of-offices
+    date: "2026-11-28"
+    from_fingerprint: 00fa35d5fc012ef71436cbc1e72431d20e5a5eac0e3df05713eac1978c9c09ff
+    to_fingerprint: 2f92936f0e8470eb538ac72fba839e7265988693fbf553688739d1125a669b01
+    added_keywords:
+      Office cleaning:
+        - cleaning of offices
+    reason: >-
+      Keyword coverage: a correct paraphrase of an office cleaning request ("cleaning of
+      offices and treatment rooms") matched no Office cleaning keyword, so the enquiry was
+      treated as missing its business need.

@@ -203,7 +203,6 @@ def task_fields(envelope: TaskAction, who_id: str) -> dict[str, str]:
     }
 
 
-@dataclass
 def verify_execution(
     readonly: sqlite3.Connection,
     kind: str,
@@ -246,6 +245,10 @@ def verify_execution(
     return action, envelope
 
 
+def valid_hash(presented_hash: str) -> bool:
+    return bool(_HASH.fullmatch(presented_hash))
+
+
 def valid_arguments(execution_id: str, claim_token: str, presented_hash: str) -> bool:
     return bool(
         _EXECUTION_ID.fullmatch(execution_id)
@@ -254,6 +257,7 @@ def valid_arguments(execution_id: str, claim_token: str, presented_hash: str) ->
     )
 
 
+@dataclass
 class Gate:
     readonly: sqlite3.Connection
     consumer: sqlite3.Connection

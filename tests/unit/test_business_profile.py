@@ -140,3 +140,48 @@ def test_invalid_profile_file_raises_profile_error_naming_the_file(tmp_path: Pat
     with pytest.raises(BusinessProfileError, match="invalid business profile") as error:
         load_business_profile(path)
     assert str(path) in str(error.value)
+
+
+def test_drafting_guidance_does_not_change_the_fingerprint() -> None:
+    plain = BusinessProfile.model_validate(profile_data())
+    guided = BusinessProfile.model_validate(
+        profile_data(
+            services=[
+                {"name": "Office cleaning", "keywords": ["janitorial"], "ask": ["the floor area"]},
+                {"name": "Window cleaning"},
+            ],
+            next_steps={"reply": "Our team will contact you.", "clarification": "Thank you."},
+        )
+    )
+
+    assert plain.fingerprint == guided.fingerprint
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We will call you within 2 days.",
+        "Write to sales@example.com.",
+        "See https://example.com.",
+        "Our team will contact [name].",
+    ],
+)
+def test_next_step_text_holds_words_only(text: str) -> None:
+    with pytest.raises(ValidationError, match="words only"):
+        BusinessProfile.model_validate(
+            profile_data(next_steps={"reply": text, "clarification": "Thank you."})
+        )
+
+
+def test_excluded_services_have_no_offer_questions() -> None:
+    with pytest.raises(ValidationError, match="no offer questions"):
+        BusinessProfile.model_validate(
+            profile_data(excluded_services=[{"name": "Pest control", "ask": ["the pests"]}])
+        )
+
+
+def test_shipped_profile_has_next_steps_and_offer_questions() -> None:
+    profile = load_business_profile(SHIPPED)
+
+    assert profile.next_steps is not None
+    assert all(service.ask for service in profile.services)

@@ -99,7 +99,14 @@ from leadops.actions.authorization import (
     check_presented_hash,
     load_verified_action,
 )
-from leadops.actions.envelope import REPLY_KIND, LeadAction, LeadRef, RecordRef, ReplyDraftAction
+from leadops.actions.envelope import (
+    REPLY_KIND,
+    LeadAction,
+    LeadRef,
+    RecordRef,
+    ReplyDraftAction,
+    parse_canonical,
+)
 from leadops.actions.executor import (
     KEY_CONFLICT_CODES,
     RETRYABLE_FAILURES,
@@ -197,6 +204,20 @@ class ActionDetail:
     review_flags: tuple[str, ...]
     dependency: ActionSummary | None
     grant: Grant | None
+
+
+@dataclass(frozen=True)
+class ReplyView:
+    """An enquiry's customer reply: the stored context and the current version (the
+    latest), with its text. A model draft that failed its checks has no text here: the
+    context says so and can_compose lets a person write the reply."""
+
+    context: replies.ReplyContext
+    action: "ActionSummary | None"
+    body: str | None
+    source: str | None
+    warnings: tuple[str, ...]
+    can_compose: bool
 
 
 @dataclass(frozen=True)
@@ -593,8 +614,21 @@ class AppService:
 
     # Decisions
 
-    def approve(self, row_id: int, payload_hash: str, reviewer: Reviewer) -> Grant:
-        """Authorize exactly the shown version; nothing is executed."""
+    def approve(
+        self,
+        row_id: int,
+        payload_hash: str,
+        reviewer: Reviewer,
+        *,
+        acknowledged_warnings: bool = False,
+    ) -> Grant:
+        """Authorize exactly the shown version; nothing is executed. A reply whose text
+        a person wrote with check warnings needs those warnings acknowledged."""
+        action = self._current(row_id, payload_hash)
+        if action.kind == REPLY_KIND and not acknowledged_warnings:
+            envelope = parse_canonical(action.canonical_payload)
+            if isinstance(envelope, ReplyDraftAction) and envelope.basis.warnings:
+                raise ServiceError("warnings_not_acknowledged", row_id)
         try:
             return self._authorization.grant(row_id, payload_hash, reviewer)
         except AuthorizationError as exc:
@@ -617,20 +651,46 @@ class AppService:
     # Execution
 
     async def execute(
-        self, row_id: int, payload_hash: str, reviewer: Reviewer, open_tools: OpenTools
+        self,
+        row_id: int,
+        payload_hash: str,
+        reviewer: Reviewer,
+        open_tools: OpenTools,
+        open_mail_tools: OpenTools | None = None,
     ) -> Report:
         """Run one attempt, started by this person. The outcome is in the report: a
-        refused claim (not_claimable) or server refusal is a report, not an error."""
-        self._current(row_id, payload_hash)
-        async with open_tools() as tools:
+        refused claim (not_claimable) or server refusal is a report, not an error. A reply
+        runs through the mail write session (open_mail_tools), every other action
+        through the CRM one."""
+        action = self._current(row_id, payload_hash)
+        opener = self._opener(action, open_tools, open_mail_tools)
+        async with opener() as tools:
             return await Executor(self._conn, tools, clock=self._clock).execute(row_id, reviewer)
 
-    async def reconcile(self, row_id: int, payload_hash: str, open_tools: OpenTools) -> Report:
-        """Ask Salesforce what it holds under the action's key; only for an uncertain
-        outcome or a key conflict (otherwise the report's code is not_reconcilable)."""
-        self._current(row_id, payload_hash)
-        async with open_tools() as tools:
+    async def reconcile(
+        self,
+        row_id: int,
+        payload_hash: str,
+        open_tools: OpenTools,
+        open_mail_tools: OpenTools | None = None,
+    ) -> Report:
+        """Ask Salesforce (or, for a reply, Gmail) what it holds under the action's key;
+        only for an uncertain outcome or a key conflict (otherwise the report's code is
+        not_reconcilable)."""
+        action = self._current(row_id, payload_hash)
+        opener = self._opener(action, open_tools, open_mail_tools)
+        async with opener() as tools:
             return await Executor(self._conn, tools, clock=self._clock).reconcile(row_id)
+
+    @staticmethod
+    def _opener(
+        action: store.ActionRow, open_tools: OpenTools, open_mail_tools: OpenTools | None
+    ) -> OpenTools:
+        if action.kind != REPLY_KIND:
+            return open_tools
+        if open_mail_tools is None:
+            raise ServiceError("mail_unavailable", action.row_id)
+        return open_mail_tools
 
     def allow_retry(self, row_id: int, payload_hash: str, reviewer: Reviewer) -> bool:
         """Make the action ready for another attempt, if the rules allow one.
@@ -657,12 +717,138 @@ class AppService:
         return False
 
     async def retry(
-        self, row_id: int, payload_hash: str, reviewer: Reviewer, open_tools: OpenTools
+        self,
+        row_id: int,
+        payload_hash: str,
+        reviewer: Reviewer,
+        open_tools: OpenTools,
+        open_mail_tools: OpenTools | None = None,
     ) -> RetryResult:
         """allow_retry, then one attempt by the same person."""
         allowed_now = self.allow_retry(row_id, payload_hash, reviewer)
-        report = await self.execute(row_id, payload_hash, reviewer, open_tools)
+        report = await self.execute(row_id, payload_hash, reviewer, open_tools, open_mail_tools)
         return RetryResult(allowed_now, report)
+
+    # Customer reply
+
+    def reply(self, enquiry_id: str) -> ReplyView | None:
+        """The enquiry's reply: its context and current version, or None when the
+        enquiry was not eligible for a reply."""
+        context = replies.get_reply_context(self._conn, enquiry_id)
+        if context is None:
+            return None
+        rows = self._conn.execute(
+            f"SELECT {_SUMMARY_COLUMNS} FROM actions WHERE enquiry_id = ? AND kind = ? "
+            "ORDER BY version",
+            (enquiry_id, REPLY_KIND),
+        ).fetchall()
+        versions = [ActionSummary(*row) for row in rows]
+        current = versions[-1] if versions else None
+        envelope = None
+        if current is not None:
+            parsed = parse_canonical(self.verified_action(current.row_id).canonical_payload)
+            envelope = parsed if isinstance(parsed, ReplyDraftAction) else None
+        closed = all(v.status in ("rejected", "superseded") for v in versions)
+        return ReplyView(
+            context=context,
+            action=current,
+            body=envelope.payload.body if envelope else None,
+            source=envelope.basis.source if envelope else None,
+            warnings=envelope.basis.warnings if envelope else (),
+            can_compose=context.recipient is not None and closed,
+        )
+
+    def revise_reply(
+        self, enquiry_id: str, row_id: int, payload_hash: str, body: str, reviewer: Reviewer
+    ) -> ReplyView:
+        """Store an edited body as the next version; the earlier version (and any approval
+        of it) is superseded. Recipient, subject and thread never change. Refused with
+        reply_blocked (error_code lists the blocking checks) when a security check fails;
+        other check findings become warnings to acknowledge."""
+        action = self._current(row_id, payload_hash)
+        context = replies.get_reply_context(self._conn, enquiry_id)
+        if action.kind != REPLY_KIND or action.enquiry_id != enquiry_id or context is None:
+            raise ServiceError("not_found", row_id)
+        if action.status not in ("proposed", "approved", "expired"):
+            raise ServiceError("not_editable", row_id, status=action.status)
+        previous = parse_canonical(action.canonical_payload)
+        assert isinstance(previous, ReplyDraftAction)
+        check = replies.check_human_text(body, context.request())
+        if check.blocks:
+            raise ServiceError("reply_blocked", row_id, error_code=",".join(check.blocks))
+        if check.body == previous.payload.body:
+            return self._reply_view(enquiry_id)
+        source = "manual" if previous.basis.source == "manual" else "edited"
+        envelope = replies.reply_envelope(
+            context,
+            check.body,
+            source=source,
+            version=previous.version + 1,
+            warnings=check.warnings,
+        )
+        actor = f"human:{reviewer.reviewer_id}"
+        if action.status == "expired":
+            # supersede replaces proposed or approved versions; an expired one is
+            # closed first, then the edit becomes the next version.
+            self._authorization.deny(row_id, payload_hash, reviewer)
+            store.insert_next_version(self._conn, envelope, actor=actor, now=self._clock())
+        else:
+            store.supersede(self._conn, row_id, envelope, actor=actor, now=self._clock())
+        return self._reply_view(enquiry_id)
+
+    def compose_reply(self, enquiry_id: str, body: str, reviewer: Reviewer) -> ReplyView:
+        """A reply written by a person: when no checked model draft exists, or after the
+        earlier versions were declined. Same checks as an edit."""
+        view = self.reply(enquiry_id)
+        if view is None or view.context.recipient is None:
+            raise ServiceError("no_reply_recipient")
+        if not view.can_compose:
+            raise ServiceError("reply_exists", view.action.row_id if view.action else None)
+        check = replies.check_human_text(body, view.context.request())
+        if check.blocks:
+            raise ServiceError("reply_blocked", error_code=",".join(check.blocks))
+        version = (view.action.version + 1) if view.action else 1
+        envelope = replies.reply_envelope(
+            view.context, check.body, source="manual", version=version, warnings=check.warnings
+        )
+        actor = f"human:{reviewer.reviewer_id}"
+        if version == 1:
+            store.insert_proposal(self._conn, envelope, actor=actor, now=self._clock())
+        else:
+            store.insert_next_version(self._conn, envelope, actor=actor, now=self._clock())
+        return self._reply_view(enquiry_id)
+
+    async def save_reply(
+        self,
+        enquiry_id: str,
+        row_id: int,
+        payload_hash: str,
+        reviewer: Reviewer,
+        open_mail_tools: OpenTools,
+        *,
+        acknowledged_warnings: bool = False,
+    ) -> Report:
+        """Approve exactly this version and save it as a Gmail draft, in one request.
+        Never sends. If the attempt does not start, the approval is withdrawn, so no
+        unused approval stays executable."""
+        action = self._current(row_id, payload_hash)
+        if action.kind != REPLY_KIND or action.enquiry_id != enquiry_id:
+            raise ServiceError("not_found", row_id)
+        if action.status != "approved":
+            self.approve(
+                row_id, payload_hash, reviewer, acknowledged_warnings=acknowledged_warnings
+            )
+        try:
+            return await self.execute(
+                row_id, payload_hash, reviewer, open_mail_tools, open_mail_tools
+            )
+        finally:
+            store.withdraw_unclaimed(self._conn, row_id, now=self._clock())
+
+    def _reply_view(self, enquiry_id: str) -> ReplyView:
+        view = self.reply(enquiry_id)
+        assert view is not None
+        return view
 
     # Plans
 

@@ -229,6 +229,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/enquiries/{gmail_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reply */
+        get: operations["get_reply_api_enquiries__gmail_id__reply_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/enquiries/{gmail_id}/reply/compose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Compose Reply */
+        post: operations["compose_reply_api_enquiries__gmail_id__reply_compose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/enquiries/{gmail_id}/reply/revise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revise Reply
+         * @description Save an edited body as a new version; any approval of the old one is void.
+         */
+        post: operations["revise_reply_api_enquiries__gmail_id__reply_revise_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/enquiries/{gmail_id}/reply/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Reply
+         * @description Approve exactly this version and save it as a Gmail draft. Never sends.
+         */
+        post: operations["save_reply_api_enquiries__gmail_id__reply_save_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/overview": {
         parameters: {
             query?: never;
@@ -431,6 +505,16 @@ export interface components {
             status: string;
         };
         /**
+         * ComposeReplyRequest
+         * @description A reply written by a person when there is no current version.
+         */
+        ComposeReplyRequest: {
+            /** Body */
+            body: string;
+            /** Reviewer Id */
+            reviewer_id: string;
+        };
+        /**
          * DecisionRequest
          * @description Approve, reject, revoke, execute or retry one action.
          */
@@ -621,6 +705,68 @@ export interface components {
             payload_hash: string;
         };
         /**
+         * ReplyEnvelopeOut
+         * @description reply is null when the enquiry was not eligible for a reply.
+         */
+        ReplyEnvelopeOut: {
+            reply: components["schemas"]["ReplyOut"] | null;
+        };
+        /**
+         * ReplyOut
+         * @description An enquiry's customer reply. Recipient and subject are fixed by LeadOps. A model
+         *     draft that failed its checks has no text (ai_draft_status blocked); can_compose
+         *     tells the interface to offer an empty editor instead.
+         */
+        ReplyOut: {
+            /** Ai Block Reason */
+            ai_block_reason: string | null;
+            /** Ai Draft Status */
+            ai_draft_status: string;
+            /** Can Compose */
+            can_compose: boolean;
+            current: components["schemas"]["ReplyVersionOut"] | null;
+            /** Draft Kind */
+            draft_kind: string;
+            /** No Recipient Reason */
+            no_recipient_reason: string | null;
+            /** Recipient */
+            recipient: string | null;
+            /** Recipient Source */
+            recipient_source: string | null;
+            /** Required Topics */
+            required_topics: string[];
+            /** Stated Email Differs */
+            stated_email_differs: boolean;
+            /** Subject */
+            subject: string;
+        };
+        /**
+         * ReplyVersionOut
+         * @description The current reply version: its text exactly as it would be saved.
+         */
+        ReplyVersionOut: {
+            /** Attempts */
+            attempts: number;
+            /** Body */
+            body: string | null;
+            /** Draft Id */
+            draft_id: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Payload Hash */
+            payload_hash: string;
+            /** Row Id */
+            row_id: number;
+            /** Source */
+            source: string | null;
+            /** Status */
+            status: string;
+            /** Version */
+            version: number;
+            /** Warnings */
+            warnings: string[];
+        };
+        /**
          * ReportOut
          * @description The outcome of an attempt or reconciliation: the action's status afterwards and
          *     a fixed code.
@@ -642,6 +788,43 @@ export interface components {
             /** Allowed Now */
             allowed_now: boolean;
             report: components["schemas"]["ReportOut"];
+        };
+        /**
+         * ReviseReplyRequest
+         * @description A person's edit of the current reply version shown with this hash.
+         */
+        ReviseReplyRequest: {
+            /** Body */
+            body: string;
+            /** Payload Hash */
+            payload_hash: string;
+            /** Reviewer Id */
+            reviewer_id: string;
+            /** Row Id */
+            row_id: number;
+        };
+        /** SaveReplyOut */
+        SaveReplyOut: {
+            reply: components["schemas"]["ReplyOut"];
+            report: components["schemas"]["ReportOut"];
+        };
+        /**
+         * SaveReplyRequest
+         * @description Approve exactly this reply version and save it as a Gmail draft (never sent).
+         *     acknowledge_warnings confirms the check warnings shown for a person's text.
+         */
+        SaveReplyRequest: {
+            /**
+             * Acknowledge Warnings
+             * @default false
+             */
+            acknowledge_warnings: boolean;
+            /** Payload Hash */
+            payload_hash: string;
+            /** Reviewer Id */
+            reviewer_id: string;
+            /** Row Id */
+            row_id: number;
         };
         /** SearchOut */
         SearchOut: {
@@ -1152,6 +1335,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reply_api_enquiries__gmail_id__reply_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gmail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyEnvelopeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compose_reply_api_enquiries__gmail_id__reply_compose_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gmail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revise_reply_api_enquiries__gmail_id__reply_revise_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gmail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviseReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_reply_api_enquiries__gmail_id__reply_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                gmail_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveReplyOut"];
                 };
             };
             /** @description Validation Error */

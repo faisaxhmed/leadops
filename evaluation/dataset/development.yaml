@@ -8,7 +8,7 @@
 # earlier labels and is kept as the baseline.
 schema_version: 1
 split: development
-profile_fingerprint: 00fa35d5fc012ef71436cbc1e72431d20e5a5eac0e3df05713eac1978c9c09ff
+profile_fingerprint: 2f92936f0e8470eb538ac72fba839e7265988693fbf553688739d1125a669b01
 
 cases:
 
@@ -1364,8 +1364,8 @@ cases:
         intent: sales_enquiry
         intent_detail: {concepts: [[builders clean, post-construction, post construction], [office cleaning]]}
         team_size: null
-        timeline: {concepts: [[in 2 weeks, in two weeks], [q1, next year]]}
-        requirements: {concepts: [[builders clean, post-construction, post construction], [office cleaning], [evenings, evening], [five days a week, 5 days a week, weekdays], [insurance], [vet, vetting, staff screening, background]]}
+        timeline: {concepts: [[in 2 weeks, in two weeks, within 2 weeks, within two weeks], [q1, next year]]}
+        requirements: {concepts: [[builders clean, post-construction, post construction], [office cleaning], [evenings, evening], [five days a week, 5 days a week, weekdays], [insurance], [vet, vetted, vetting, staff screening, background]]}
     qualification:
       classification: qualified
       reason: essentials_present
@@ -2003,7 +2003,7 @@ cases:
         company_name: Granåsen Golfklubb
         email: siri@granasen-golf.no
         intent: sales_enquiry
-        intent_detail: {concepts: [[window cleaning], [floor cleaning]]}
+        intent_detail: {concepts: [[window cleaning, window and floor cleaning], [floor cleaning]]}
         team_size: null
         timeline: {concepts: [[april, season opening]]}
         requirements: {concepts: [[window cleaning], [floor cleaning]]}

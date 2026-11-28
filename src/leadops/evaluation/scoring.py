@@ -72,8 +72,9 @@ class FieldScore:
 # "don't", "doesn't" or "isn't" after normalisation.
 NEGATIONS = frozenset({"no", "not", "never", "without", "nor", "neither", "t"})
 NEGATION_WINDOW = 3
-# Clause boundaries: punctuation, line breaks, en and em dashes, a spaced hyphen.
-_CLAUSE_BREAK = re.compile("[,;.:!?()\\[\\]\n–—]|\\s-\\s")
+# Clause boundaries: punctuation, line breaks, en and em dashes, a spaced hyphen. A
+# comma or full stop between two digits ("2,000 m2", "2.5 hours") is part of a number.
+_CLAUSE_BREAK = re.compile("(?<!\\d)[,.]|[,.](?!\\d)|[;:!?()\\[\\]\n–—]|\\s-\\s")
 
 
 def phrase_in(text: str, phrase: str) -> bool:

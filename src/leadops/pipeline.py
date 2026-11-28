@@ -32,6 +32,7 @@ from leadops.drafting import (
     DraftSkip,
     crm_company_names,
     draft_reply,
+    greeting_is_reliable,
     plan_draft,
 )
 from leadops.duplicates import (
@@ -116,7 +117,12 @@ async def process_enquiry(
         duplicates = assess_duplicates(plan, outcomes)
         crm_names = crm_company_names(outcomes)
 
-    planned = plan_draft(extraction, qualification, profile)
+    details = extraction.result.details
+    reliable = any(
+        greeting_is_reliable(email.subject, email.body_text, address, details.email)
+        for address in (email.from_address, *email.reply_to)
+    )
+    planned = plan_draft(extraction, qualification, profile, greet_by_name=reliable)
     drafting: DraftOutcome | DraftSkip = (
         draft_reply(planned, drafting_model, crm_names=crm_names)
         if isinstance(planned, DraftRequest)

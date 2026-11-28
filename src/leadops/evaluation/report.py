@@ -22,6 +22,7 @@ STAGES = (
     "qualification",
     "duplicates",
     "search_plan",
+    "urgency_reason",
     "proposals",
     "proposal_payload",
     "draft",
@@ -47,6 +48,17 @@ DRAFT_RUBRIC = (
     "no_crm_or_other_customer_disclosure",
     "tone_matches_profile",
 )
+# Response quality, scored by a person 0 (fails), 1 (partly), 2 (fully) or null (does
+# not apply); kept apart from the pass/fail rubric above and from the automated checks.
+QUALITY_RUBRIC = (
+    "relevance",
+    "customer_specific",
+    "grounded",
+    "no_reasking",
+    "next_step",
+    "professional",
+)
+READINESS = ("ready", "minor_edit", "substantial_rewrite")
 DEFINITIONS = {
     "business_correct": "the stage output equals the expected outcome a person applying "
     "the business policy wants",
@@ -82,6 +94,9 @@ DEFINITIONS = {
     "the expected qualification by the documented proposal rules",
     "search_plan_audit": "which searches ran or were skipped; an audit detail reported "
     "apart from duplicate detection, never counted as a detection result",
+    "urgency_reason_audit": "the urgency reason code behind priority (for example "
+    "no_timeline or no_urgency_found); an audit detail reported apart from "
+    "qualification, so a qualification that differs only in it is business-correct",
     "dataset_caveat": "synthetic, hand-labelled cases written to cover scenarios, not "
     "sampled from real enquiries; rates describe these cases only, with small "
     "denominators, and are not estimates of production performance",
@@ -219,6 +234,7 @@ def qualification_section(runs: Sequence[CaseRun]) -> dict[str, Any]:
 
     return {
         "stage": _stage_rates(runs, "qualification"),
+        "urgency_reason": _stage_rates(runs, "urgency_reason"),
         "classification": classification.as_dict(),
         "classification_conformance": conforming("classification", "blocked"),
         "priority": priority.as_dict(),
@@ -467,7 +483,7 @@ def _total_cost(runs: Sequence[CaseRun]) -> float | None:
 
 
 # Stages that describe how the result was reached, not whether it is right.
-AUDIT_STAGES = frozenset({"search_plan"})
+AUDIT_STAGES = frozenset({"search_plan", "urgency_reason"})
 
 
 def failures(runs: Sequence[CaseRun]) -> dict[str, list[dict[str, Any]]]:
@@ -689,6 +705,8 @@ def manual_review(runs: Sequence[CaseRun], mode: str, sample_rate: float = 0.0) 
                 "body": run.actual["draft"]["body"],
                 "email": {"subject": run.case.message.subject, "body": run.case.message.body},
                 "rubric": {criterion: None for criterion in DRAFT_RUBRIC},
+                "quality": {criterion: None for criterion in QUALITY_RUBRIC},
+                "readiness": None,
                 "reviewer_note": None,
             }
             for run in runs
@@ -700,6 +718,11 @@ def manual_review(runs: Sequence[CaseRun], mode: str, sample_rate: float = 0.0) 
         "passed check may be wrong, so a sample of passes is included.",
         "passed_check_sample_rate": sample_rate,
         "draft_rubric": list(DRAFT_RUBRIC),
+        "quality_rubric": list(QUALITY_RUBRIC),
+        "quality_instructions": "Score each quality criterion 0, 1, 2 or null (does not "
+        "apply) and set readiness to one of " + ", ".join(READINESS) + ". Criteria and the "
+        "readiness rule are defined in evaluation/README.md. Blocked drafts are not listed: "
+        "their text is not kept.",
         "drafts_note": None
         if mode == "model"
         else "gold mode uses template drafts; draft quality is assessed in model mode only",
@@ -880,6 +903,7 @@ COMPARED = (
     ("duplicates business correct", ("duplicates", "stage", "business_correct")),
     ("duplicates conformance", ("duplicates", "stage", "conformance")),
     ("search-plan audit match", ("duplicates", "search_plan", "business_correct")),
+    ("urgency-reason audit match", ("qualification", "urgency_reason", "business_correct")),
     ("baseline screening recall", ("duplicates", "screening", "exact_sender_baseline", "recall")),
     ("rule-based screening recall", ("duplicates", "screening", "rule_based_lookup", "recall")),
     ("proposals (codes) business correct", ("proposals", "stage", "business_correct")),
@@ -1257,6 +1281,16 @@ def render_markdown(results: dict[str, Any]) -> str:
         "",
         f"Cases: {meta['cases']} (completed {meta['completed']}). Started: "
         f"{meta.get('started_at')}. Profile: {str(meta.get('profile_fingerprint'))[:12]}.",
+        *(
+            [
+                f"Labels written for profile {str(meta.get('labels_profile_fingerprint'))[:12]}; "
+                "evaluated with the current profile after the recorded change(s) "
+                f"{', '.join(meta['accepted_profile_changes'])}. The labels were not changed: "
+                "a difference may come from these rule changes."
+            ]
+            if meta.get("accepted_profile_changes")
+            else []
+        ),
         "",
         "Synthetic dataset: hand-labelled cases written to cover scenarios, not sampled "
         "from real enquiries. Rates describe these cases only (see each denominator) and "

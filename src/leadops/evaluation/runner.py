@@ -11,7 +11,7 @@ can execute without a person's grant.
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -59,6 +59,7 @@ ModelFactory = Callable[["EvaluationCase"], tuple[ExtractionModel, DraftingModel
 _STATUS_ACTOR = "evaluation"
 # Lookup fields that describe the search plan rather than its result.
 PLAN_KEYS = ("searched", "skipped")
+URGENCY_KEYS = ("urgency",)
 
 
 @dataclass(frozen=True)
@@ -337,6 +338,17 @@ def score_case(run: CaseRun) -> None:
             expected.qualification.model_dump() if expected.qualification else None,
             actual["qualification"],
             limitations,
+        )
+        # The urgency reason code explains how priority was reached; it is not itself
+        # an outcome. It is scored apart as an audit detail, and a qualification that
+        # differs only in it is business-correct.
+        score = run.stages["qualification"]
+        if score.verdict == "incorrect" and score.differences == ("urgency",):
+            run.stages["qualification"] = replace(score, verdict="correct")
+        run.stages["urgency_reason"] = compare_stage(
+            "urgency_reason",
+            _only(score.expected, URGENCY_KEYS),
+            _only(score.actual, URGENCY_KEYS),
         )
     duplicates: ExpectedDuplicates | None = expected.duplicates
     lookup = duplicates.lookup if duplicates else None

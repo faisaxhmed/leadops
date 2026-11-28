@@ -107,7 +107,8 @@ characters).
 - team_size: the number of people or employees, only if the email states one number.
 - timeline: when they want it, briefly, in their words (at most 200 characters).
 - requirements: their specific needs, one short item each (at most 20 items of at \
-most 300 characters).
+most 300 characters). Keep an address or place they give for the work in the item it \
+belongs to.
 
 Use null for anything the email does not state. Do not infer, estimate or invent \
 values, and do not copy long passages.

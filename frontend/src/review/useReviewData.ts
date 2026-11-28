@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, getJson, type Enquiry, type SyncRun } from "../api/client";
+import { ApiError, REPLY_KIND, getJson, type Enquiry, type Reply, type SyncRun } from "../api/client";
 import type { ActionDetail } from "./model";
 
 /** One proposed change: its verified detail, or why it can't be shown. */
@@ -8,8 +8,11 @@ export type ActionLoad = { row_id: number; detail: ActionDetail } | { row_id: nu
 
 export interface ReviewData {
   enquiry: Enquiry;
+  /** The Salesforce changes (the customer reply is in reply). */
   actions: ActionLoad[];
   runs: SyncRun[];
+  /** The customer reply, or null when the enquiry was not eligible for one. */
+  reply: Reply | null;
 }
 
 export type ReviewState =
@@ -30,12 +33,13 @@ export function useReviewData(gmailId: string): { state: ReviewState; reload: (q
     const call = ++latest.current;
     if (!quiet) setState({ kind: "loading" });
     try {
-      const [enquiry, runs] = await Promise.all([
+      const [enquiry, runs, replyBody] = await Promise.all([
         getJson<Enquiry>(`/api/enquiries/${encodeURIComponent(gmailId)}`),
         getJson<SyncRun[]>("/api/sync/runs?limit=20"),
+        getJson<{ reply: Reply | null }>(`/api/enquiries/${encodeURIComponent(gmailId)}/reply`),
       ]);
       const actions = await Promise.all(
-        enquiry.actions.map(async (summary): Promise<ActionLoad> => {
+        enquiry.actions.filter((summary) => summary.kind !== REPLY_KIND).map(async (summary): Promise<ActionLoad> => {
           try {
             return { row_id: summary.row_id, detail: await getJson<ActionDetail>(`/api/actions/${summary.row_id}`) };
           } catch (error) {
@@ -46,7 +50,9 @@ export function useReviewData(gmailId: string): { state: ReviewState; reload: (q
           }
         }),
       );
-      if (call === latest.current) setState({ kind: "ready", data: { enquiry, actions, runs } });
+      if (call === latest.current) {
+        setState({ kind: "ready", data: { enquiry, actions, runs, reply: replyBody.reply } });
+      }
     } catch (error) {
       if (call !== latest.current) return;
       if (error instanceof ApiError && (error.code === "not_found" || error.code === "invalid_request")) {

@@ -18,10 +18,10 @@ time and closed straight after.
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from leadops.actions.executor import McpWriteTools, WriteTools
 from leadops.business_profile import BusinessProfile
@@ -39,7 +39,11 @@ class MailToolError(Exception):
 
 
 class WriteSessionUnavailable(Exception):
-    """The write-mode CRM server could not be started; nothing was sent."""
+    """A write-mode server (crm or mail) could not be started; nothing was sent."""
+
+    def __init__(self, message: str, server: str = "crm") -> None:
+        super().__init__(message)
+        self.server = server
 
 
 def _structured(result: Any) -> Any:
@@ -101,20 +105,28 @@ class Processor:
 
 
 @asynccontextmanager
-async def write_tools(db_path: Path | None = None) -> AsyncIterator[WriteTools]:
-    """A short-lived write-mode CRM session for one execution or reconciliation.
+async def write_tools(
+    db_path: Path | None = None, server: Literal["crm", "mail"] = "crm"
+) -> AsyncIterator[WriteTools]:
+    """A short-lived write-mode session for one execution or reconciliation: the CRM
+    server for Lead and Task actions, the mail server for reply drafts.
 
     If the server cannot be started, WriteSessionUnavailable is raised before anything
     is claimed or sent. Once the attempt has run, its outcome is recorded in the
     database by the server and the executor, so an error while closing the session is
     logged and dropped instead of hiding that outcome from the caller.
     """
-    session_cm = open_session("crm", "write", db_path=db_path)
+    name = server.upper() if server == "crm" else "mail"
+    session_cm = (
+        open_session("crm", "write", db_path=db_path)
+        if server == "crm"
+        else open_session("mail", "write", db_path=db_path)
+    )
     try:
         session = await session_cm.__aenter__()
     except Exception as exc:
-        logger.warning("CRM write server could not be started (%s)", type(exc).__name__)
-        raise WriteSessionUnavailable("The CRM server could not be started") from None
+        logger.warning("%s write server could not be started (%s)", name, type(exc).__name__)
+        raise WriteSessionUnavailable(f"The {name} server could not be started", server) from None
     try:
         yield McpWriteTools(session)
     except BaseException as exc:
@@ -124,4 +136,9 @@ async def write_tools(db_path: Path | None = None) -> AsyncIterator[WriteTools]:
         try:
             await session_cm.__aexit__(None, None, None)
         except Exception as exc:
-            logger.warning("CRM write session did not close cleanly (%s)", type(exc).__name__)
+            logger.warning("%s write session did not close cleanly (%s)", name, type(exc).__name__)
+
+
+def mail_write_tools(db_path: Path | None = None) -> AbstractAsyncContextManager[WriteTools]:
+    """The write-mode mail session that saves approved reply drafts. It has no send tool."""
+    return write_tools(db_path, server="mail")

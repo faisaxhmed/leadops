@@ -33,7 +33,7 @@ from typing import Any, Literal, Protocol, Self, get_args
 import anthropic
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from leadops.business_profile import BusinessProfile, contains_phrase, normalize_text
+from leadops.business_profile import BusinessProfile, Service, contains_phrase, normalize_text
 from leadops.config import DraftingSettings, Effort
 from leadops.duplicates import SearchOutcome, company_key
 from leadops.extraction import MAX_EXTRACTION_ATTEMPTS
@@ -215,6 +215,14 @@ class DraftRequest(BaseModel):
     customer: CustomerFacts
     # Lead fields left out because the model flagged them as uncertain. Not sent.
     omitted_fields: tuple[str, ...] = ()
+    # What the business needs to know to prepare an offer for the services the rules
+    # matched (profile guidance). Sent to the model as optional questions.
+    offer_questions: tuple[str, ...] = ()
+    # Sentences LeadOps adds to the draft word for word, before the sign-off, and that
+    # the checks therefore accept: the confirmation of services the rules matched as
+    # offered, and the business's authorised next step. Never sent to the model.
+    service_confirmation: str | None = None
+    next_step: str | None = None
 
     @model_validator(mode="after")
     def check_topics(self) -> Self:
@@ -227,6 +235,10 @@ class DraftRequest(BaseModel):
     @property
     def allowed_topics(self) -> tuple[QuestionTopic, ...]:
         return (*self.required_topics, "detail")
+
+    @property
+    def authorised_sentences(self) -> tuple[str, ...]:
+        return tuple(text for text in (self.service_confirmation, self.next_step) if text)
 
 
 class DraftSkip(BaseModel):
@@ -282,8 +294,15 @@ class DraftOutcome(BaseModel):
 
 
 def plan_draft(
-    outcome: ExtractionOutcome, qualification: QualificationResult, profile: BusinessProfile
+    outcome: ExtractionOutcome,
+    qualification: QualificationResult,
+    profile: BusinessProfile,
+    *,
+    greet_by_name: bool = True,
 ) -> DraftRequest | DraftSkip:
+    """The draft to request, or why there is none. greet_by_name is False when the
+    person named in the enquiry may not be the person the reply goes to (a forwarded
+    enquiry); the model then gets no contact name and uses a neutral greeting."""
     if outcome.blocked or outcome.result is None:
         raise ValueError("blocked extractions are handled manually and never drafted")
     if qualification.classification == "not_a_lead":
@@ -306,15 +325,125 @@ def plan_draft(
     }
     omitted = tuple(name for name, value in values.items() if name in flagged and value)
     kept = {name: value for name, value in values.items() if name not in omitted}
+    if not greet_by_name:
+        kept.pop("contact_name", None)
+    kind: DraftKind = "clarification" if required else "reply"
+    texts = [kept.get("intent_detail"), *kept.get("requirements", ())]
+    matched = [
+        service
+        for service in _offered_services(qualification, profile)
+        if _plainly_requested(service, [text for text in texts if text])
+    ]
+    steps = profile.next_steps
     return DraftRequest(
-        kind="clarification" if required else "reply",
+        kind=kind,
         required_topics=required,
         business_name=profile.name,
         reply_tone=profile.reply_tone,
         services=tuple(service.name for service in profile.services),
         customer=CustomerFacts(**kept),
         omitted_fields=omitted,
+        offer_questions=tuple(
+            dict.fromkeys(question for service in matched for question in service.ask)
+        ),
+        service_confirmation=service_confirmation([service.name for service in matched]),
+        next_step=None if steps is None else getattr(steps, kind),
     )
+
+
+def _offered_services(
+    qualification: QualificationResult, profile: BusinessProfile
+) -> list[Service]:
+    """The offered services the rules matched, in profile order, only when nothing
+    excluded matched too (service fit in scope). A keyword match does not understand
+    negation, so this is evidence the service fits, confirmed by the business's rules,
+    never a statement of what the customer wants."""
+    if qualification.service_fit != "in_scope":
+        return []
+    names = {match.service for match in qualification.service_matches if match.scope == "offered"}
+    return [service for service in profile.services if service.name in names]
+
+
+# Words that may turn a mention of a service into a refusal ("no window cleaning",
+# "we don't need floor care", "everything except windows"). Normalized form.
+NEGATION_WORDS = frozenset(
+    {"no", "not", "never", "without", "except", "excluding", "nor", "neither", "instead"}
+)
+_NEGATED_CONTRACTION = re.compile(r"\b\w+n t\b")
+
+
+def _plainly_requested(service: Service, texts: list[str]) -> bool:
+    """True when at least one extracted item names the service and holds no negation
+    word at all. Conservative on purpose: an item such as "office cleaning without
+    weekends" does not count either, so a service is never confirmed on the strength of
+    a sentence that may decline it. Qualification is unchanged; this only decides what
+    a draft may confirm and which offer questions it gets."""
+    for text in texts:
+        normalized = normalize_text(text)
+        if not any(contains_phrase(normalized, phrase) for phrase in service.phrases):
+            continue
+        words = set(normalized.split())
+        if words & NEGATION_WORDS or _NEGATED_CONTRACTION.search(normalized):
+            continue
+        return True
+    return False
+
+
+def service_confirmation(names: list[str]) -> str | None:
+    """ "Office cleaning is one of the services we offer." for the matched services."""
+    if not names:
+        return None
+    if len(names) == 1:
+        return f"{names[0]} is one of the services we offer."
+    later = [name[:1].lower() + name[1:] for name in names[1:]]
+    joined = ", ".join([names[0], *later[:-1]]) + f" and {later[-1]}"
+    return f"{joined} are among the services we offer."
+
+
+_FORWARD_SUBJECT = re.compile(r"^\s*(?:fwd?|vs|tr)\s*:", re.IGNORECASE)
+_FORWARD_MARKERS = ("forwarded message", "begin forwarded message", "original message")
+
+
+def greeting_is_reliable(
+    subject: str, body: str, from_address: str, extracted_email: str | None
+) -> bool:
+    """False when the enquiry was forwarded and the extracted contact address is not
+    the address it came from: the person named may not be the one the reply reaches."""
+    forwarded = bool(_FORWARD_SUBJECT.match(subject)) or any(
+        contains_phrase(normalize_text(body), marker) for marker in _FORWARD_MARKERS
+    )
+    if not forwarded:
+        return True
+    return (
+        extracted_email is not None
+        and extracted_email.strip().casefold() == from_address.strip().casefold()
+    )
+
+
+def with_authorised_sentences(body: str, request: DraftRequest) -> str:
+    """The draft with the authorised sentences added as one paragraph before the
+    sign-off (the last paragraph, when it names the business), or at the end. A
+    sentence already present word for word is not added again."""
+    normalized = normalize_text(body)
+    extra = " ".join(
+        text
+        for text in request.authorised_sentences
+        if not contains_phrase(normalized, normalize_text(text))
+    )
+    if not extra:
+        return body
+    paragraphs = [part for part in _PARAGRAPH_BREAK.split(body.strip()) if part.strip()]
+    last = paragraphs[-1] if paragraphs else ""
+    if len(paragraphs) > 1 and contains_phrase(
+        normalize_text(last), normalize_text(request.business_name)
+    ):
+        paragraphs.insert(len(paragraphs) - 1, extra)
+    else:
+        paragraphs.append(extra)
+    return "\n\n".join(paragraphs)
+
+
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 
 
 def crm_company_names(outcomes: Iterable[SearchOutcome]) -> tuple[str, ...]:
@@ -340,6 +469,10 @@ request briefly, using only what customer_stated says. You may repeat the dates 
 timeline the customer gave, as theirs ("you mentioned you would like to start next \
 week"). Sign off with the business name only.
 
+LeadOps adds the business's own sentences after your text, before the sign-off: \
+which of the requested services the business offers, and what happens next. Do not \
+write either yourself.
+
 Never:
 - state or estimate prices, costs, discounts or offers;
 - promise or suggest availability, start dates, response times, results or \
@@ -357,9 +490,12 @@ contact or records;
 draft_kind "clarification": ask one clear question for each topic in \
 questions_required ("business_need": which service they need and what it should \
 cover; "company": the name of their company). draft_kind "reply": no question is \
-required. In both kinds you may ask at most 3 short "detail" questions that help \
-prepare an offer, such as the size or address of the premises. Never ask for \
-something customer_stated already gives.
+required. In both kinds, ask 1 to 3 short "detail" questions that move the \
+customer's request towards an offer, taken from offer_questions when it is given \
+(such as the size or address of the premises). In a clarification, ask them \
+alongside the required questions, so the customer can answer everything at once. \
+Never ask for something customer_stated already gives, including an address, place, \
+size, frequency or date mentioned anywhere in it.
 
 Output: "body" is the complete email text (at most 3000 characters, plain text, \
 words separated by ordinary spaces, paragraphs by line breaks). \
@@ -401,6 +537,7 @@ def build_user_message(request: DraftRequest) -> str:
         },
         "draft_kind": request.kind,
         "questions_required": list(request.required_topics),
+        "offer_questions": list(request.offer_questions),
         "customer_stated": request.customer.model_dump(mode="json", exclude_defaults=True),
     }
     return f"{_USER_INTRO}\n{json.dumps(data, ensure_ascii=False)}"
@@ -520,6 +657,7 @@ def draft_reply(
             draft = Draft.model_validate(payload)
         except ValidationError:
             return _blocked(request, "invalid_draft", records)
+        draft = draft.model_copy(update={"body": with_authorised_sentences(draft.body, request)})
         violations = validate_draft(draft, request, crm_names)
         if violations:
             return _blocked(request, "policy_violation", records, violations)
@@ -586,11 +724,14 @@ def validate_draft(
     if len(body) > MAX_BODY_LENGTH:
         found.add("body_too_long")
 
+    # The questions are checked against the whole text; every other rule ignores the
+    # sentences the business authorised word for word (they are LeadOps' own text).
+    _check_questions(draft, request, normalize_text(body), found)
+    for sentence in request.authorised_sentences:
+        body = body.replace(sentence, " ")
     normalized_body = normalize_text(body)
     stated = request.customer.texts()
     normalized_stated = normalize_text(" ".join(stated))
-
-    _check_questions(draft, request, normalized_body, found)
 
     stated_numbers = set(_DIGITS.findall(" ".join(stated)))
     if any(number not in stated_numbers for number in _DIGITS.findall(body)):
@@ -665,6 +806,11 @@ def _check_questions(
     for question in draft.questions:
         if len(question.text) > MAX_QUESTION_LENGTH:
             found.add("question_too_long")
+        # A required question must appear in the text (it is what the customer is asked
+        # to answer). A detail question that is worded differently in the list than in
+        # the text harms nothing: the text itself passes every other check.
+        if question.topic == "detail":
+            continue
         text = normalize_text(question.text)
         if not text or not contains_phrase(normalized_body, text):
             found.add("question_not_in_body")

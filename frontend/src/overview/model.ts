@@ -1,4 +1,5 @@
 import type { ActionSummary, Enquiry, SyncRun } from "../api/client";
+import { REPLY_KIND } from "../api/client";
 
 /** How many enquiries awaiting a decision the Overview lists; the rest are under "See all". */
 export const MAX_ATTENTION_CARDS = 3;
@@ -57,7 +58,14 @@ export function actionLine(enquiry: Enquiry): string {
     case "add_to_salesforce":
       return lead ? `Approved. Ready to add ${who} as a new lead` : `Approved. Ready to add ${taskTopic(enquiry)}`;
     case "try_again":
+      if (action?.kind === REPLY_KIND) return `Ready to try saving the reply to ${who} again`;
       return lead ? `Ready to try adding ${who} as a new lead again` : `Ready to try adding ${taskTopic(enquiry)} again`;
+    case "review_reply":
+      return `Review the reply to ${who}`;
+    case "save_reply":
+      return `Approved. Ready to save the reply to ${who} as a Gmail draft`;
+    case "write_reply":
+      return `Write a reply to ${who}`;
     default:
       return "Open to review";
   }
@@ -95,6 +103,7 @@ export function recentlyCompleted(enquiries: Enquiry[], limit = MAX_COMPLETED_RO
     const outcomes: string[] = [];
     if (succeeded.some((action) => action.kind === "crm.create_lead")) outcomes.push("Added as a new lead");
     if (succeeded.some((action) => action.kind === "crm.create_followup_task")) outcomes.push("Follow-up task added");
+    if (succeeded.some((action) => action.kind === REPLY_KIND)) outcomes.push("Reply saved as a Gmail draft");
     const completedAt = succeeded.map((action) => action.updated_at).sort().at(-1) ?? "";
     rows.push({
       gmailId: enquiry.gmail_id,
@@ -109,7 +118,7 @@ export function recentlyCompleted(enquiries: Enquiry[], limit = MAX_COMPLETED_RO
 
 /** Next steps that are a request for the person's authorization. Approved actions waiting
  * to be carried out, and retries, are ready for action but no longer await approval. */
-const APPROVAL_STEPS = new Set(["approve", "approve_again"]);
+const APPROVAL_STEPS = new Set(["approve", "approve_again", "review_reply", "write_reply"]);
 
 export function awaitingApproval(enquiries: Enquiry[]): Enquiry[] {
   return awaitingDecision(enquiries).filter((enquiry) => APPROVAL_STEPS.has(enquiry.next_step ?? ""));

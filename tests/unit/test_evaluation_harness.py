@@ -29,6 +29,7 @@ from leadops.evaluation.runner import (
     as_evaluation_cases,
     open_approval_store,
     run_cases,
+    score_case,
 )
 from leadops.evaluation.simulated_crm import SimulatedCrmSession
 from leadops.extraction import LeadDetails
@@ -182,6 +183,7 @@ def test_a_straightforward_case_runs_through_the_pipeline(tmp_path: Path) -> Non
         "qualification": "correct",
         "duplicates": "correct",
         "search_plan": "correct",
+        "urgency_reason": "correct",
         "proposals": "correct",
         "proposal_payload": "correct",
         "draft": "correct",
@@ -670,3 +672,46 @@ def test_model_mode_runs_offline_with_fake_models(
     review = json.loads((tmp_path / "manual_review.json").read_text(encoding="utf-8"))
     assert review["passed_check_sample_rate"] == 0.25
     assert len(review["drafts"]) == 2
+
+
+# --- Evaluator corrections and offline re-scoring (2026-11-28) -----------------------
+
+
+def test_a_qualification_differing_only_in_its_urgency_reason_is_business_correct() -> None:
+    (result,) = run([DEV["str-01"]])
+    result.actual["qualification"]["urgency"] = "no_timeline"
+
+    score_case(result)
+
+    assert result.stages["qualification"].verdict == "correct"
+    assert result.stages["urgency_reason"].verdict == "incorrect"
+
+
+def test_any_other_qualification_difference_still_fails() -> None:
+    (result,) = run([DEV["str-01"]])
+    result.actual["qualification"]["urgency"] = "no_timeline"
+    result.actual["qualification"]["priority"] = "low"
+
+    score_case(result)
+
+    assert result.stages["qualification"].verdict == "incorrect"
+
+
+def test_rescoring_stored_outputs_reproduces_the_scores_without_running_anything(
+    tmp_path: Path,
+) -> None:
+    from leadops.evaluation import rescore as rescoring
+
+    runs = run([DEV["str-01"], DEV["dup-02"], DEV["amb-03"]])
+    original = json.loads(
+        json.dumps(build_results(runs, meta={"split": "development", "mode": "gold"}), default=str)
+    )
+
+    again = rescoring.rescore(original, directory=ROOT / "evaluation" / "dataset")
+
+    assert [c["verdicts"] for c in again["cases"]] == [c["verdicts"] for c in original["cases"]]
+    assert again["meta"]["rescored"] is True
+    path = tmp_path / "run" / "results.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(original), encoding="utf-8")
+    assert rescoring.main([str(path), "--out", str(path.parent)]) == 2

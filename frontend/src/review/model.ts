@@ -464,13 +464,14 @@ export function risks(enquiry: Enquiry, loads: ({ detail: ActionDetail } | { pro
     found.push(`Missing from the enquiry: ${missingWords(enquiry).join(", ")}.`);
   }
   const steps = loads.filter((load) => !("detail" in load) || load.detail.status !== "superseded");
-  steps.forEach((load, index) => {
+  for (const load of steps) {
     if (!("detail" in load)) {
-      found.push(`Step ${index + 1} failed LeadOps' safety check and can't be shown or approved.`);
+      found.push("A proposed Salesforce change failed LeadOps' safety check and can't be shown or approved.");
     } else if (OPEN_STATUSES.has(load.detail.status)) {
-      for (const flag of load.detail.review_flags) found.push(`Step ${index + 1}: ${flagWords(flag)}`);
+      const label = load.detail.sobject === "Lead" ? "New lead" : "Follow-up task";
+      for (const flag of load.detail.review_flags) found.push(`${label}: ${flagWords(flag)}`);
     }
-  });
+  }
   return found;
 }
 

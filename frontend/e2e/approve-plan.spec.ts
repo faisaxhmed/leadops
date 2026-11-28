@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-// One enquiry from first visit to both Salesforce changes made, then the record of it.
-test("a reviewer approves the plan once and sees it recorded", async ({ page }) => {
+// One enquiry from first visit to its whole plan carried out with one approval: the new
+// lead, the follow-up task and the reply saved as a Gmail draft, then the record of it.
+test("a reviewer approves the whole plan once and sees only what was done", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
@@ -17,48 +18,65 @@ test("a reviewer approves the plan once and sees it recorded", async ({ page }) 
   await page.getByLabel("What should we call you?").fill("Maria Holm");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Maria.");
-  await expect(page.getByText("is awaiting your approval.")).toBeVisible();
+  await expect(page.getByText("are awaiting your approval.")).toBeVisible();
 
-  // Open the enquiry and check what will be added before approving.
+  // Open the enquiry: every proposal is shown upfront, the reply as a readable email.
   await page.getByRole("link", { name: /Ingrid Holm/ }).first().click();
   await expect(page).toHaveURL(/\/enquiries\/18c2f0a9b7d3e1f4$/);
-  await expect(page.getByText("No Salesforce changes have been made.")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "LeadOps is ready to" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "Add Ingrid to Salesforce" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "Create a follow-up task" })).toBeVisible();
+  const reply = page.getByRole("article", { name: "Reply to Ingrid" });
+  const preview = reply.getByRole("group", { name: "Email preview" });
+  await expect(preview.getByText("ingrid@nordvik-logistics.example")).toBeVisible();
+  await expect(preview.getByText("Re: Quote request")).toBeVisible();
+  await expect(preview.getByText(/could you tell us roughly how large the office is/)).toBeVisible();
+  await expect(reply.getByText(/also wrote a different email address/)).toBeVisible();
+  // The demonstration says what is simulated and never presents its example as AI output.
+  await expect(page.getByRole("note")).toContainText("Gmail, Salesforce and the AI are simulated.");
+  await expect(preview.getByText("Hand-written demo example standing in for the AI, checked by LeadOps")).toBeVisible();
+  await expect(reply.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByText("Nothing has been changed yet. No email is sent: you review and send the reply from Gmail.")).toBeVisible();
   await page.getByText("View exactly what LeadOps will change").click();
   await expect(page.getByText("ingrid.holm@nordvik.example").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /send/i })).toHaveCount(0);
 
-  // One click approves and carries out both steps.
+  // One click approves and carries out all three proposals, each by its exact version.
   await page.getByRole("button", { name: "Approve & let LeadOps handle it" }).click();
-  await expect(page.getByText("Added to Salesforce", { exact: true })).toHaveCount(2);
-  expect(changes).toEqual(["POST /api/enquiries/18c2f0a9b7d3e1f4/plan/run"]);
+  const done = page.locator("section", { has: page.getByRole("heading", { name: "What LeadOps did" }) });
+  await expect(done.locator(".outcome__title")).toHaveText([
+    "Lead added to Salesforce",
+    "Follow-up task created",
+    "Customer response saved to Gmail drafts",
+  ]);
+  await expect(done.getByRole("link", { name: "Open Gmail drafts" })).toHaveAttribute("href", "https://mail.google.com/mail/#drafts");
+  await expect(page.getByRole("button", { name: /^Approve/ })).toHaveCount(0);
+  expect(changes).toEqual([
+    "POST /api/enquiries/18c2f0a9b7d3e1f4/plan/run",
+    "POST /api/enquiries/18c2f0a9b7d3e1f4/reply/save",
+  ]);
 
-  // The enquiry's own history.
+  // The enquiry's own history keeps the detailed audit events.
   await page.getByText("History", { exact: true }).click();
   const history = page.locator("details", { has: page.getByText("History", { exact: true }) });
   await expect(history.getByText("The new lead was added to Salesforce")).toBeVisible();
   await expect(history.getByText("The follow-up task was added to Salesforce")).toBeVisible();
+  await expect(history.getByText("The reply was saved as a Gmail draft (not sent)")).toBeVisible();
   await expect(history.getByText("maria.holm approved the new lead")).toBeVisible();
 
   // The Activity view lists the same work under the customer's name.
   await page.getByRole("link", { name: "Activity", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Activity" })).toBeVisible();
   const today = page.locator("section", { has: page.getByRole("heading", { name: "Today" }) });
-  const rows = today.locator(".activity-list > li");
-  await expect(rows).toHaveCount(2);
-  const outcome = rows.nth(0);
-  await expect(outcome).toContainText("Ingrid Holm · Lead and follow-up task added to Salesforce");
+  const outcome = today.locator(".activity-list > li").first();
+  await expect(outcome).toContainText("Ingrid Holm");
   await expect(outcome).toContainText("Approved by maria.holm");
-  await expect(outcome.getByText("maria.holm approved the follow-up task")).toBeHidden();
-  await outcome.getByText("View 6 related events").click();
-  await expect(outcome.getByText("maria.holm approved the follow-up task")).toBeVisible();
-  await expect(outcome.getByText("The follow-up task was added to Salesforce")).toBeVisible();
-  await expect(rows.nth(1)).toContainText("Ingrid Holm · Enquiry processed · 2 changes proposed");
-  await expect(rows.nth(1)).toContainText("View 2 related events");
 
   // Back to the enquiry from its name: it is done.
   await today.getByRole("link", { name: "Ingrid Holm" }).first().click();
   await expect(page).toHaveURL(/\/enquiries\/18c2f0a9b7d3e1f4$/);
-  await expect(page.getByText("Added to Salesforce", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "What LeadOps did" })).toBeVisible();
 
-  expect(changes).toEqual(["POST /api/enquiries/18c2f0a9b7d3e1f4/plan/run"]);
+  expect(changes).toHaveLength(2);
   expect(errors).toEqual([]);
 });

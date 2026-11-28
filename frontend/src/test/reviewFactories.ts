@@ -1,3 +1,4 @@
+import type { Reply, ReplyVersion } from "../api/client";
 import type { ActionDetail } from "../review/model";
 
 const HASH = "a7ef7f1999a507389c98173e266293789d4300208e40d90d706c90c4fa264927";
@@ -78,4 +79,37 @@ export function taskDetail(overrides: Partial<ActionDetail> = {}): ActionDetail 
     },
     ...overrides,
   });
+}
+
+/** A customer reply as GET /api/enquiries/{id}/reply returns it. */
+export function replyOut(overrides: Partial<Reply> = {}, current: Partial<ReplyVersion> | null = {}): Reply {
+  return {
+    recipient: "sigrid.testdal@nordlys-testkontor.example",
+    recipient_source: "sender",
+    no_recipient_reason: null,
+    stated_email_differs: false,
+    subject: "Re: Office cleaning quote request - Nordlys Testkontor AS",
+    draft_kind: "reply",
+    required_topics: [],
+    ai_draft_status: "ok",
+    ai_block_reason: null,
+    can_compose: false,
+    current:
+      current === null
+        ? null
+        : {
+            row_id: 3,
+            version: 1,
+            status: "proposed",
+            payload_hash: "c".repeat(64),
+            attempts: 0,
+            body: "Hi Sigrid,\n\nThank you for your enquiry about weekly office cleaning.\n\nKind regards,\nBrightwell Facility Services",
+            source: "ai",
+            warnings: [],
+            draft_id: null,
+            error_code: null,
+            ...current,
+          },
+    ...overrides,
+  };
 }

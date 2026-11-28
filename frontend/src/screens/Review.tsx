@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { eventLine, type ActivityEvent } from "../activity/model";
-import { ApiError, getJson, postJson, type Enquiry } from "../api/client";
+import { ApiError, getJson, postJson, type Enquiry, type Reply } from "../api/client";
+import type { components } from "../api/schema";
 import { customerDetail, customerName, rowLine, subjectOf, timeLabel } from "../enquiries/model";
 import { priorityOf } from "../overview/model";
 import { useSync } from "../overview/useSync";
@@ -24,7 +25,6 @@ import {
   priorityExplanation,
   quickChecks,
   readableChanges,
-  recommendation,
   risks,
   searchLabel,
   skipWords,
@@ -33,10 +33,36 @@ import {
   type ActionDetail,
   type Decision,
 } from "../review/model";
+import {
+  GMAIL_DRAFTS_URL,
+  REPLY_ITEM,
+  approvableReply,
+  approvalReassurance,
+  approvalSummary,
+  canApproveTogether,
+  freshActions,
+  included,
+  leftOutReason,
+  leftOutSummary,
+  leftOutWords,
+  outcomes,
+  pendingDependency,
+  selectableKeys,
+  stepsFor,
+  type Included,
+  type ItemKey,
+  type Outcome,
+  type PlanStep,
+} from "../review/planModel";
+import { replyErrorWords } from "../review/replyModel";
 import { useReviewData, type ActionLoad, type ReviewData } from "../review/useReviewData";
 import type { Reviewer } from "../reviewer";
 import { ActivityRow } from "./ActivityList";
+import { MailPreview, ReplyItem } from "./ReplyItem";
 import { TopBar } from "./TopBar";
+
+type PlanResult = components["schemas"]["PlanOut"];
+type Report = components["schemas"]["ReportOut"];
 
 const PRIORITY_WORD = { high: "High priority", medium: "Medium priority", low: "Low priority" } as const;
 const CATEGORY_OF_STAGE = { to_decide: "", needs_attention: "?category=needs-attention", done: "?category=done" };
@@ -64,7 +90,7 @@ export function ReviewScreen({ reviewer, now = () => new Date() }: { reviewer: R
       if (operation === "plan") {
         await postJson(`/api/enquiries/${encodeURIComponent(action.enquiry_id)}/plan/run`, {
           reviewer_id: reviewer.reviewerId,
-          actions: planActions(data).map((item) => ({ row_id: item.row_id, payload_hash: item.payload_hash })),
+          actions: freshActions(loadedActions(data)).map((item) => ({ row_id: item.row_id, payload_hash: item.payload_hash })),
         });
       } else {
         const body =
@@ -82,6 +108,69 @@ export function ReviewScreen({ reviewer, now = () => new Date() }: { reviewer: R
       setBusy(null);
     }
   };
+
+  /** One approval of the chosen proposals: each request names exactly the versions shown.
+   * The Salesforce changes run first, in dependency order, and stop at the first one that
+   * does not succeed; the reply has no Salesforce dependency, so a chosen reply is saved
+   * whatever happened in Salesforce. */
+  const approveChosen: ApproveChosen = async (enquiryId, steps) => {
+    setBusy("plan");
+    setNotice(null);
+    const progress = setInterval(() => void reload(true), PROGRESS_INTERVAL_MS);
+    const who = reviewer.reviewerId;
+    const problems: string[] = [];
+    let crmStopped = false;
+    const failure = (error: unknown) => (error instanceof ApiError ? error : new ApiError("unexpected_response", null));
+    try {
+      for (const step of steps) {
+        if (step.kind === "save_reply") {
+          try {
+            await postJson(`/api/enquiries/${encodeURIComponent(enquiryId)}/reply/save`, {
+              row_id: step.version.row_id,
+              payload_hash: step.version.payload_hash,
+              reviewer_id: who,
+              acknowledge_warnings: step.acknowledged,
+            });
+          } catch (error) {
+            const refused = failure(error);
+            problems.push(replyErrorWords(refused.code, refused.detail));
+          }
+          continue;
+        }
+        if (crmStopped) continue;
+        try {
+          if (step.kind === "plan") {
+            const result = await postJson<PlanResult>(`/api/enquiries/${encodeURIComponent(enquiryId)}/plan/run`, {
+              reviewer_id: who,
+              actions: step.actions.map((item) => ({ row_id: item.row_id, payload_hash: item.payload_hash })),
+            });
+            crmStopped = result.outcome !== "completed";
+          } else {
+            const body = { payload_hash: step.action.payload_hash, reviewer_id: who };
+            await postJson(`/api/actions/${step.action.row_id}/approve`, body);
+            let report: Report;
+            try {
+              report = await postJson<Report>(`/api/actions/${step.action.row_id}/execute`, body);
+            } catch (error) {
+              // An approval whose attempt never started must not stay usable; the server
+              // refuses this if the attempt did start.
+              await postJson(`/api/actions/${step.action.row_id}/revoke`, body).catch(() => undefined);
+              throw error;
+            }
+            crmStopped = report.status !== "succeeded";
+          }
+        } catch (error) {
+          crmStopped = true;
+          problems.push(decisionError(failure(error).code, true));
+        }
+      }
+      if (problems.length) setNotice(problems.join(" "));
+    } finally {
+      clearInterval(progress);
+      await reload(true);
+      setBusy(null);
+    }
+  };
   const backLink = (
     <Link to={back} className="back-link" aria-label="Back to Enquiries">
       <span aria-hidden="true">←</span> Enquiries
@@ -93,7 +182,17 @@ export function ReviewScreen({ reviewer, now = () => new Date() }: { reviewer: R
       <TopBar active="enquiries" runs={data?.runs ?? null} sync={sync.state} onSync={sync.start} now={today} />
       <main className="review">
         {data ? (
-          <ReviewContent data={data} today={today} backLink={backLink} busy={busy} notice={notice} onAct={act} />
+          <ReviewContent
+            data={data}
+            today={today}
+            backLink={backLink}
+            busy={busy}
+            notice={notice}
+            onAct={act}
+            onApproveChosen={approveChosen}
+            reviewer={reviewer}
+            onReplyChanged={() => reload(true)}
+          />
         ) : (
           <div className="review-body review-body--state">
             {backLink}
@@ -126,6 +225,9 @@ function ReviewContent({
   busy,
   notice,
   onAct,
+  onApproveChosen,
+  reviewer,
+  onReplyChanged,
 }: {
   data: ReviewData;
   today: Date;
@@ -133,12 +235,16 @@ function ReviewContent({
   busy: Operation | null;
   notice: string | null;
   onAct: Act;
+  onApproveChosen: ApproveChosen;
+  reviewer: Reviewer;
+  onReplyChanged: () => Promise<void>;
 }) {
   const { enquiry, actions } = data;
   const current = actions.filter((load) => !isLoaded(load) || load.detail.status !== "superseded");
   const failed = enquiry.processing_status === "failed";
   const warnings = failed ? [] : risks(enquiry, current);
-  const open = current.some((load) => isLoaded(load) && OPEN_STATUSES.has(load.detail.status));
+  const open =
+    current.some((load) => isLoaded(load) && OPEN_STATUSES.has(load.detail.status)) || approvableReply(data.reply) !== null;
   return (
     <>
       <Hero enquiry={enquiry} today={today} backLink={backLink} />
@@ -156,7 +262,19 @@ function ReviewContent({
           </section>
         )}
         <div className="review-grid">
-          <Recommendation enquiry={enquiry} current={current} busy={busy} notice={notice} onAct={onAct} />
+          <div className="review-main">
+            <PlanSection
+              enquiry={enquiry}
+              current={current}
+              reply={data.reply}
+              busy={busy}
+              notice={notice}
+              onAct={onAct}
+              onApproveChosen={onApproveChosen}
+              reviewer={reviewer}
+              onReplyChanged={onReplyChanged}
+            />
+          </div>
           <aside className="review-aside" aria-label="Checks and details">
             {!failed && <QuickChecks enquiry={enquiry} />}
             <div className="disclosures">
@@ -195,29 +313,76 @@ function Hero({ enquiry, today, backLink }: { enquiry: Enquiry; today: Date; bac
   );
 }
 
-function Recommendation({
+/** Everything LeadOps prepared for the enquiry in one place: what it already did, the
+ * Salesforce changes and the customer reply still waiting, and the one decision asked
+ * for. When nothing is part-way, one approval covers the proposals the person keeps
+ * included; otherwise each open move is offered on its own. */
+function PlanSection({
   enquiry,
   current,
+  reply,
   busy,
   notice,
   onAct,
+  onApproveChosen,
+  reviewer,
+  onReplyChanged,
 }: {
   enquiry: Enquiry;
   current: ActionLoad[];
+  reply: Reply | null;
   busy: Operation | null;
   notice: string | null;
   onAct: Act;
+  onApproveChosen: ApproveChosen;
+  reviewer: Reviewer;
+  onReplyChanged: () => Promise<void>;
 }) {
   const loaded = current.filter(isLoaded).map((load) => load.detail);
-  const ready = enquiry.stage === "to_decide" ? recommendation(enquiry, loaded) : null;
+  const failed = enquiry.processing_status === "failed";
+  const unloadable = current.some((load) => !isLoaded(load));
+  const together = !failed && !unloadable && canApproveTogether(loaded, reply);
+  const [excluded, setExcluded] = useState<ReadonlySet<ItemKey>>(() => new Set());
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const onEditing = useCallback((value: boolean) => setEditing(value), []);
+  const approvable = approvableReply(reply);
+  useEffect(() => setAcknowledged(false), [approvable?.row_id, approvable?.payload_hash]);
+
+  const chosen = included(loaded, reply, excluded);
+  const done = outcomes(loaded, reply);
+  const remaining = current.filter((load) => !isLoaded(load) || load.detail.status !== "succeeded");
+  const showReply = reply !== null && reply.current?.status !== "succeeded";
+  const choosing = together && selectableKeys(loaded, reply).length > 1;
+  const decision: Decision | null = together ? null : nextDecision(enquiry, loaded);
+  const open = loaded.filter((action) => OPEN_STATUSES.has(action.status));
+  const ready = enquiry.stage === "to_decide" && (open.length > 0 || approvable !== null);
   // An action being added is ordinary progress, not a problem, even though the stage
   // lists it under needs attention.
-  const inProgress = enquiry.next_step === "adding_in_progress";
-  const tone = inProgress ? "to_decide" : enquiry.stage;
+  const inProgress = enquiry.next_step === "adding_in_progress" || enquiry.next_step === "saving_in_progress";
+  const tone = inProgress || ready ? "to_decide" : enquiry.stage;
+  const numbered = !choosing && current.length > 1;
   const steps = new Map(current.map((load, index) => [load.row_id, index + 1]));
-  const open = loaded.filter((action) => OPEN_STATUSES.has(action.status));
-  const failed = enquiry.processing_status === "failed";
-  const decision: Decision | null = nextDecision(enquiry, loaded);
+  const locked = busy !== null;
+  const items = remaining.length + (showReply ? 1 : 0);
+  const toggle = (key: ItemKey) =>
+    setExcluded((before) => {
+      const next = new Set(before);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const check = (key: ItemKey, label: string, forced = false) => (
+    <input
+      type="checkbox"
+      className="plan-check"
+      aria-label={`Include: ${label}`}
+      checked={!excluded.has(key) && !forced}
+      disabled={locked || forced}
+      onChange={() => toggle(key)}
+    />
+  );
+
   return (
     <section className={`recommendation recommendation--${tone}`} aria-labelledby="recommendation-heading">
       {ready ? (
@@ -241,29 +406,87 @@ function Recommendation({
             : `Tried ${enquiry.attempts === 1 ? "once" : `${enquiry.attempts} times`} so far.`}
         </p>
       )}
-      {!failed && current.length === 0 && <NothingPrepared enquiry={enquiry} />}
+      {!failed && current.length === 0 && !reply && <NothingPrepared enquiry={enquiry} />}
 
-      {current.length > 0 && (
-        <ol className={current.length === 1 ? "steps steps--single" : "steps"}>
-          {current.map((load) => (
-            <li key={load.row_id}>
-              {isLoaded(load) ? (
+      {done.length > 0 && <Outcomes items={done} reply={reply} finished={items === 0} />}
+
+      {items > 0 && (
+        <ol className={items === 1 ? "steps steps--single plan-items" : "steps plan-items"}>
+          {remaining.map((load) => {
+            const number = steps.get(load.row_id) ?? 0;
+            if (!isLoaded(load)) {
+              return (
+                <li key={load.row_id}>
+                  <ProblemStep step={numbered ? number : null} code={load.problem} />
+                </li>
+              );
+            }
+            const action = load.detail;
+            const fresh = together && (action.status === "proposed" || action.status === "expired");
+            const reason = fresh ? leftOutReason(action, loaded, excluded) : null;
+            const hasTask = loaded.some((other) => pendingDependency(other, loaded)?.row_id === action.row_id);
+            let marker: ReactNode = null;
+            if (choosing && fresh) marker = check(action.row_id, stepTitle(enquiry, loaded, action), reason === "with_lead");
+            else if (numbered) {
+              marker = (
+                <span className="step__number" aria-hidden="true">
+                  {number}
+                </span>
+              );
+            }
+            return (
+              <li key={action.row_id}>
                 <Step
                   enquiry={enquiry}
                   actions={loaded}
-                  action={load.detail}
-                  step={current.length === 1 ? null : (steps.get(load.row_id) ?? 0)}
+                  action={action}
+                  marker={marker}
+                  leftOut={reason}
+                  onDecline={fresh ? () => onAct("reject", action) : null}
+                  declineNote={hasTask ? "The follow-up task for this lead can't go ahead without it." : null}
+                  locked={locked}
                 />
-              ) : (
-                <ProblemStep step={current.length === 1 ? null : (steps.get(load.row_id) ?? 0)} code={load.problem} />
-              )}
+              </li>
+            );
+          })}
+          {showReply && reply && (
+            <li>
+              <ReplyItem
+                enquiry={enquiry}
+                crm={loaded}
+                reply={reply}
+                reviewer={reviewer}
+                together={together && approvable !== null}
+                marker={choosing && approvable ? check(REPLY_ITEM, "the reply") : current.length > 0 ? <MailIcon /> : null}
+                leftOut={together && approvable !== null && excluded.has(REPLY_ITEM)}
+                acknowledged={acknowledged}
+                onAcknowledge={setAcknowledged}
+                onEditing={onEditing}
+                locked={locked}
+                onChanged={onReplyChanged}
+              />
             </li>
-          ))}
+          )}
         </ol>
       )}
+      {!failed && current.length === 0 && reply && <p className="plan-quiet">No Salesforce changes for this enquiry.</p>}
 
       {loaded.length > 0 && <ExactChanges enquiry={enquiry} actions={loaded} />}
 
+      {together && (
+        <ApprovalFooter
+          enquiry={enquiry}
+          crm={loaded}
+          reply={reply}
+          chosen={chosen}
+          anythingDone={done.length > 0}
+          editing={editing}
+          acknowledged={acknowledged}
+          busy={busy}
+          notice={notice}
+          onApprove={() => void onApproveChosen(enquiry.gmail_id, stepsFor(loaded, chosen, acknowledged))}
+        />
+      )}
       {decision && (
         <DecisionFooter
           key={`${decision.action.row_id}:${decision.kind}`}
@@ -276,7 +499,119 @@ function Recommendation({
           onAct={onAct}
         />
       )}
+      {!together && !decision && notice && (
+        <p className="approval-area__notice plan-notice" role="alert">
+          {notice}
+        </p>
+      )}
     </section>
+  );
+}
+
+/** What LeadOps did: only changes that succeeded, and where the saved reply is. */
+function Outcomes({ items, reply, finished }: { items: Outcome[]; reply: Reply | null; finished: boolean }) {
+  const saved = reply?.current?.status === "succeeded" ? reply : null;
+  return (
+    <section className="outcomes" aria-labelledby="outcomes-heading">
+      <h3 id="outcomes-heading" className="outcomes__title">
+        {finished ? "What LeadOps did" : "Done so far"}
+      </h3>
+      <ul className="outcomes__list">
+        {items.map((item) => (
+          <li key={item.key} className="outcome">
+            <CheckIcon />
+            <span className="outcome__text">
+              <span className="outcome__title">{item.title}</span>
+              {item.detail && <span className="outcome__detail">{item.detail}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {saved && (
+        <div className="gmail-handoff">
+          <p className="gmail-handoff__text">
+            The response is waiting in your Gmail drafts, ready for you to review and send.
+          </p>
+          <a className="secondary-button" href={GMAIL_DRAFTS_URL} target="_blank" rel="noopener noreferrer">
+            Open Gmail drafts
+          </a>
+          <details className="exact">
+            <summary className="exact__summary">View the saved response</summary>
+            <MailPreview reply={saved} body={<div className="mail-preview__text">{saved.current?.body}</div>} />
+          </details>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The one approval for the proposals kept included. */
+function ApprovalFooter({
+  enquiry,
+  crm,
+  reply,
+  chosen,
+  anythingDone,
+  editing,
+  acknowledged,
+  busy,
+  notice,
+  onApprove,
+}: {
+  enquiry: Enquiry;
+  crm: ActionDetail[];
+  reply: Reply | null;
+  chosen: Included;
+  anythingDone: boolean;
+  editing: boolean;
+  acknowledged: boolean;
+  busy: Operation | null;
+  notice: string | null;
+  onApprove: () => void;
+}) {
+  const running = busy === "plan";
+  const nothing = chosen.actions.length === 0 && chosen.reply === null;
+  let waitFor: string | null = null;
+  if (chosen.reply && editing) waitFor = "Finish editing the reply first: save or cancel your changes.";
+  else if (chosen.reply && chosen.reply.warnings.length > 0 && !acknowledged) waitFor = "Confirm the reply's check points first.";
+  const label =
+    chosen.actions.length === 0 && chosen.reply ? "Approve & save to Gmail drafts" : "Approve & let LeadOps handle it";
+  const again = chosen.actions.some((action) => action.status === "expired");
+  const leftOut = running ? null : leftOutSummary(crm, reply, chosen);
+  return (
+    <div className="approval-area">
+      <div className="approval-area__text-block" aria-live="polite">
+        <h3 className="approval-area__title">{running ? "LeadOps is handling it" : "Ready for your approval"}</h3>
+        <p className="approval-area__text">
+          {running
+            ? "Working through the approved proposals one at a time. Each shows its result here."
+            : approvalSummary(enquiry, crm, chosen, reply)}
+        </p>
+        {!running && !nothing && (
+          <p className="approval-area__text">
+            {again ? "An earlier approval expired, so this approves it again. " : ""}
+            {approvalReassurance(chosen, anythingDone)}
+          </p>
+        )}
+        {leftOut && <p className="approval-area__text">{leftOut}</p>}
+        {waitFor && !running && <p className="approval-area__partial">{waitFor}</p>}
+        {notice && (
+          <p className="approval-area__notice" role="alert">
+            {notice}
+          </p>
+        )}
+      </div>
+      <div className="approval-area__action">
+        <button
+          type="button"
+          className="approve-button"
+          disabled={busy !== null || nothing || waitFor !== null}
+          onClick={onApprove}
+        >
+          {running ? "LeadOps is working…" : label}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -284,18 +619,17 @@ type Operation = "plan" | "reject" | "revoke" | "execute" | "retry" | "reconcile
 
 const PROGRESS_INTERVAL_MS = 1000;
 
-/** Every open action of the enquiry, as displayed: one plan request approves and runs
- * exactly these; the API refuses anything else. */
-function planActions(data: ReviewData | null): ActionDetail[] {
-  if (!data) return [];
-  return data.actions
-    .filter(isLoaded)
-    .map((load) => load.detail)
-    .filter((action) => action.status === "proposed" || action.status === "expired");
+/** Every Salesforce action shown, with its verified detail. */
+function loadedActions(data: ReviewData | null): ActionDetail[] {
+  return data ? data.actions.filter(isLoaded).map((load) => load.detail) : [];
 }
 
 /** One request for one action: the person's explicit move. */
 type Act = (operation: Operation, action: ActionDetail) => Promise<void>;
+
+/** One approval of the chosen proposals, as the ordered requests it sends. */
+type ApproveChosen = (enquiryId: string, steps: PlanStep[]) => Promise<void>;
+
 
 interface DecisionProps {
   enquiry: Enquiry;
@@ -446,7 +780,7 @@ function NothingPrepared({ enquiry }: { enquiry: Enquiry }) {
   const reasons = skipWords(enquiry);
   return (
     <div className="nothing-prepared">
-      <p className="recommendation__text">LeadOps didn't prepare any change for this enquiry.</p>
+      <p className="recommendation__text">LeadOps didn't prepare any Salesforce change for this enquiry.</p>
       {reasons.length > 0 && (
         <ul className="nothing-prepared__reasons">
           {reasons.map((reason) => (
@@ -462,22 +796,28 @@ function Step({
   enquiry,
   actions,
   action,
-  step,
+  marker,
+  leftOut,
+  onDecline,
+  declineNote,
+  locked,
 }: {
   enquiry: Enquiry;
   actions: ActionDetail[];
   action: ActionDetail;
-  step: number | null;
+  marker: ReactNode;
+  leftOut: "excluded" | "with_lead" | null;
+  /** Offered while the change waits for a fresh decision within a joint approval. */
+  onDecline: (() => Promise<void>) | null;
+  declineNote: string | null;
+  locked: boolean;
 }) {
+  const [confirming, setConfirming] = useState(false);
   const open = OPEN_STATUSES.has(action.status);
   const status = actionStatus(action);
   return (
-    <article className={step === null ? "step step--single" : "step"} aria-labelledby={`step-${action.row_id}`}>
-      {step !== null && (
-        <span className="step__number" aria-hidden="true">
-          {step}
-        </span>
-      )}
+    <article className={marker === null ? "step step--single" : "step"} aria-labelledby={`step-${action.row_id}`}>
+      {marker !== null && <span className="plan-item__marker">{marker}</span>}
       <div className="step__body">
         <h3 id={`step-${action.row_id}`} className="step__title">
           {stepTitle(enquiry, actions, action)}
@@ -493,6 +833,37 @@ function Step({
           </p>
         )}
         {!open && action.grant && <p className="step__meta">Approved by {action.grant.authorizer_id}.</p>}
+        {leftOut && (
+          <p className="step-status step-status--closed">
+            <span className="step-status__dot" aria-hidden="true" />
+            {leftOutWords(leftOut)}
+          </p>
+        )}
+        {onDecline && (
+          <div className="item-actions">
+            {confirming ? (
+              <div className="decline-confirm" role="group" aria-label="Confirm declining">
+                <span className="decline-confirm__question">Decline this change?</span>
+                {declineNote && <span className="item-actions__note">{declineNote}</span>}
+                <button
+                  type="button"
+                  className="text-action text-action--danger"
+                  disabled={locked}
+                  onClick={() => void onDecline().then(() => setConfirming(false))}
+                >
+                  Yes, decline
+                </button>
+                <button type="button" className="text-action" disabled={locked} onClick={() => setConfirming(false)}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button type="button" className="text-action" disabled={locked} onClick={() => setConfirming(true)}>
+                Decline
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </article>
   );
@@ -532,12 +903,41 @@ function Sparkle({ className }: { className?: string }) {
   );
 }
 
+/** An envelope marking the customer reply among the plan's steps. */
+function MailIcon() {
+  return (
+    <svg className="plan-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M2 4.5l6 4.5 6-4.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** A filled check marking something LeadOps completed. */
+function CheckIcon() {
+  return (
+    <svg className="outcome__check" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="7.5" fill="currentColor" />
+      <path
+        d="M4.6 8.3l2.2 2.2 4.6-4.8"
+        fill="none"
+        stroke="#fcfbf7"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function ProblemStep({ step, code }: { step: number | null; code: string }) {
   return (
     <article className={step === null ? "step step--problem step--single" : "step step--problem"}>
       {step !== null && (
-        <span className="step__number" aria-hidden="true">
-          {step}
+        <span className="plan-item__marker">
+          <span className="step__number" aria-hidden="true">
+            {step}
+          </span>
         </span>
       )}
       <div className="step__body">

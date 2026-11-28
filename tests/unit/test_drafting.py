@@ -9,7 +9,7 @@ import httpx2
 import pytest
 from pydantic import ValidationError
 
-from leadops.business_profile import BusinessProfile
+from leadops.business_profile import BusinessProfile, NextSteps, Service
 from leadops.config import DEFAULT_DRAFTING_MODEL, DraftingSettings
 from leadops.crm.projection import SearchMatch
 from leadops.drafting import (
@@ -25,9 +25,12 @@ from leadops.drafting import (
     build_user_message,
     crm_company_names,
     draft_reply,
+    greeting_is_reliable,
     plan_draft,
     response_schema,
+    service_confirmation,
     validate_draft,
+    with_authorised_sentences,
 )
 from leadops.duplicates import SearchOutcome
 from leadops.extraction import ExtractionResult, FieldDecision, LeadDetails
@@ -207,7 +210,15 @@ def test_the_model_sees_only_business_kind_topics_and_customer_statements() -> N
     message = build_user_message(CLARIFY_COMPANY)
     data = json.loads(message.split("\n", 1)[1])
 
-    assert set(data) == {"business", "draft_kind", "questions_required", "customer_stated"}
+    assert set(data) == {
+        "business",
+        "draft_kind",
+        "questions_required",
+        "offer_questions",
+        "customer_stated",
+    }
+    # LeadOps' own sentences are added by code, never written by the model.
+    assert "services we offer" not in message
     assert data["business"] == {
         "name": "Brightwell Facility Services",
         "reply_tone": "Friendly, professional and concise",
@@ -362,10 +373,30 @@ def test_clarification_without_its_required_question_is_blocked() -> None:
     assert violations(body, CLARIFY_COMPANY) == ("missing_required_question",)
 
 
-def test_question_not_in_the_body_is_blocked() -> None:
+def test_required_question_not_in_the_body_is_blocked() -> None:
+    question = Question(topic="company", text="Which company are you writing for?")
+
+    assert violations(GOOD_BODY, CLARIFY_COMPANY, question) == ("question_not_in_body",)
+
+
+def test_required_question_matches_whatever_its_punctuation_and_case() -> None:
+    question = Question(topic="company", text="Which company are you writing for?")
+    body = "Hi Ingrid Holm,\n\nWHICH company, are you writing for ...?\n\nBrightwell"
+
+    assert violations(body, CLARIFY_COMPANY, question) == ()
+
+
+def test_detail_question_worded_differently_in_the_list_is_not_blocked() -> None:
     question = Question(topic="detail", text="How large is the office?")
 
-    assert violations(GOOD_BODY, REPLY, question) == ("question_not_in_body",)
+    assert violations(GOOD_BODY, REPLY, question) == ()
+
+
+def test_detail_question_text_is_still_checked_in_the_body() -> None:
+    question = Question(topic="detail", text="Could we start on Monday?")
+    body = "Hi Ingrid Holm,\n\nCould we start on Monday?\n\nBrightwell"
+
+    assert "date_not_stated" in violations(body, REPLY, question)
 
 
 def test_essential_topic_in_a_reply_is_blocked() -> None:
@@ -494,7 +525,7 @@ def test_good_draft_is_ok_after_one_call() -> None:
     outcome = draft_reply(REPLY, model)
 
     assert outcome.status == "ok"
-    assert outcome.draft == draft(GOOD_BODY, GOOD_QUESTION)
+    assert outcome.draft == draft(with_authorised_sentences(GOOD_BODY, REPLY), GOOD_QUESTION)
     assert (outcome.kind, outcome.required_topics) == ("reply", ())
     assert len(outcome.attempts) == 1 and outcome.attempts[0].outcome == "usable"
 
@@ -805,7 +836,8 @@ def test_draft_text_is_kept_exactly_as_the_model_wrote_it() -> None:
     outcome = draft_reply(REPLY, FakeModel(answer(body)))
 
     assert outcome.draft is not None
-    assert outcome.draft.body == body
+    assert outcome.draft.body.startswith(body + "\n\n")
+    assert outcome.draft.body == with_authorised_sentences(body, REPLY)
 
 
 def test_text_split_across_response_blocks_is_joined_without_loss() -> None:
@@ -846,7 +878,9 @@ def test_the_validator_checks_exactly_the_draft_the_reviewer_sees(
     outcome = draft_reply(REPLY, FakeModel(reply))
 
     assert outcome.draft is checked[0]
-    assert outcome.draft.body == json.loads(reply.text or "")["body"]
+    assert outcome.draft.body == with_authorised_sentences(
+        json.loads(reply.text or "")["body"], REPLY
+    )
 
 
 def test_decoding_never_adds_a_missing_space() -> None:
@@ -856,3 +890,230 @@ def test_decoding_never_adds_a_missing_space() -> None:
 
     assert outcome.draft is not None
     assert "officecleaning" in outcome.draft.body
+
+
+# --- The business's own sentences: service confirmation and next step ------------------
+
+GUIDED = PROFILE.model_copy(
+    update={
+        "services": (
+            Service(name="Office cleaning", ask=("the approximate floor area",)),
+            Service(name="Post-construction cleaning"),
+        ),
+        "next_steps": NextSteps(
+            reply="Our team will review your request and contact you about the next steps.",
+            clarification="Once we have this information, our team will contact you.",
+        ),
+    }
+)
+
+
+def guided(**fields: Any) -> DraftRequest:
+    outcome = extraction({**EXAMPLE, **fields})
+    qualification = qualify(outcome, message_signals(raw_email()), GUIDED)
+    result = plan_draft(outcome, qualification, GUIDED)
+    assert isinstance(result, DraftRequest)
+    return result
+
+
+def test_only_services_the_rules_matched_as_offered_are_confirmed() -> None:
+    request = guided(requirements=["Regular office cleaning"], intent_detail="Office cleaning")
+
+    assert request.service_confirmation == "Office cleaning is one of the services we offer."
+    assert request.offer_questions == ("the approximate floor area",)
+    assert request.next_step == GUIDED.next_steps.reply  # type: ignore[union-attr]
+
+
+def test_nothing_is_confirmed_when_an_excluded_service_also_matched() -> None:
+    outcome = extraction({**EXAMPLE, "requirements": ["Office cleaning", "Pest control"]})
+    result = plan_draft(outcome, qualify(outcome, message_signals(raw_email()), GUIDED), GUIDED)
+    # A conflict goes to manual review and gets no draft at all.
+    assert isinstance(result, DraftSkip)
+
+
+def test_nothing_is_confirmed_when_no_offered_service_matched() -> None:
+    request = guided(intent_detail="Interested in your services", requirements=None)
+
+    assert request.kind == "clarification" and "business_need" in request.required_topics
+    assert request.service_confirmation is None
+    assert request.offer_questions == ()
+    assert request.next_step == GUIDED.next_steps.clarification  # type: ignore[union-attr]
+
+
+def test_confirmation_names_several_services_in_one_sentence() -> None:
+    assert (
+        service_confirmation(["Window cleaning", "Floor care"])
+        == "Window cleaning and floor care are among the services we offer."
+    )
+    assert service_confirmation([]) is None
+
+
+def test_the_sentences_go_before_the_sign_off_once() -> None:
+    request = guided(requirements=["Regular office cleaning"])
+    body = (
+        "Hi Ingrid,\n\nThank you for your enquiry.\n\nKind regards,\nBrightwell Facility Services"
+    )
+
+    final = with_authorised_sentences(body, request)
+
+    assert final == (
+        "Hi Ingrid,\n\nThank you for your enquiry.\n\n"
+        "Office cleaning is one of the services we offer. "
+        "Our team will review your request and contact you about the next steps.\n\n"
+        "Kind regards,\nBrightwell Facility Services"
+    )
+    assert with_authorised_sentences(final, request) == final
+
+
+def test_the_sentences_go_at_the_end_without_a_sign_off() -> None:
+    request = guided()
+
+    final = with_authorised_sentences("Thank you for your enquiry.", request)
+
+    assert final.endswith("contact you about the next steps.")
+
+
+def test_authorised_sentences_pass_the_checks_that_block_the_same_words_from_the_model() -> None:
+    request = guided()
+    body = with_authorised_sentences(GOOD_BODY, request)
+
+    assert violations(body, request) == ()
+    own = "Hi Ingrid Holm,\n\nOur team will contact you soon.\n\nBrightwell"
+    assert "follow_up_promise" in violations(own, request)
+    claimed = "Hi Ingrid Holm,\n\nWe will clean your office.\n\nBrightwell"
+    assert "availability_or_commitment" in violations(claimed, request)
+
+
+def test_every_draft_carries_the_next_step_when_the_profile_has_one() -> None:
+    request = guided()
+    question = {"topic": "detail", "text": GOOD_QUESTION.text}
+
+    outcome = draft_reply(request, FakeModel(answer(questions=[question])))
+
+    assert outcome.status == "ok" and outcome.draft is not None
+    assert request.next_step is not None and request.next_step in outcome.draft.body
+
+
+def test_a_profile_without_next_steps_adds_only_the_confirmation() -> None:
+    assert REPLY.next_step is None
+    assert REPLY.service_confirmation is not None
+
+
+# --- Forwarded enquiries: who the greeting names -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "sender", "extracted", "reliable"),
+    [
+        ("Quote", "Hello, we need cleaning.", "a@x.no", "b@x.no", True),
+        ("Fwd: Floor polishing", "see below", "lise@x.no", "martin@x.no", False),
+        ("Floors", "---------- Forwarded message ---------\nFrom: M", "lise@x.no", None, False),
+        ("VS: Floors", "see below", "Martin@X.no", "martin@x.no", True),
+    ],
+)
+def test_the_greeting_names_someone_only_when_the_reply_reaches_them(
+    subject: str, body: str, sender: str, extracted: str | None, reliable: bool
+) -> None:
+    assert greeting_is_reliable(subject, body, sender, extracted) is reliable
+
+
+def test_an_unreliable_greeting_sends_no_contact_name_to_the_model() -> None:
+    outcome = extraction()
+    qualification = qualify(outcome, message_signals(raw_email()), PROFILE)
+
+    result = plan_draft(outcome, qualification, PROFILE, greet_by_name=False)
+
+    assert isinstance(result, DraftRequest)
+    assert result.customer.contact_name is None
+    assert (
+        "contact_name"
+        not in json.loads(build_user_message(result).split("\n", 1)[1])["customer_stated"]
+    )
+
+
+# --- A declined service is never confirmed ------------------------------------------
+
+GUIDED_TWO = GUIDED.model_copy(
+    update={
+        "services": (
+            Service(name="Office cleaning", keywords=("janitorial",), ask=("the floor area",)),
+            Service(name="Window cleaning", ask=("how many windows",)),
+        )
+    }
+)
+
+
+def guided_two(**fields: Any) -> DraftRequest:
+    outcome = extraction({**EXAMPLE, **fields})
+    qualification = qualify(outcome, message_signals(raw_email()), GUIDED_TWO)
+    result = plan_draft(outcome, qualification, GUIDED_TWO)
+    assert isinstance(result, DraftRequest)
+    return result
+
+
+@pytest.mark.parametrize(
+    "declined",
+    [
+        "No window cleaning needed",
+        "We don't need window cleaning",
+        "Everything except window cleaning",
+        "Office cleaning without window cleaning",
+        "Window cleaning is not required",
+    ],
+)
+def test_a_declined_service_is_not_confirmed_or_asked_about(declined: str) -> None:
+    request = guided_two(intent_detail="Regular office cleaning", requirements=[declined])
+
+    assert request.service_confirmation == "Office cleaning is one of the services we offer."
+    assert request.offer_questions == ("the floor area",)
+
+
+def test_a_service_mentioned_only_with_a_negation_is_not_confirmed() -> None:
+    request = guided_two(
+        intent_detail="Office cleaning, but not window cleaning",
+        requirements=["Office cleaning, no window cleaning"],
+    )
+
+    # Both services are named only in sentences holding a negation: nothing is confirmed.
+    assert request.service_confirmation is None
+    assert request.offer_questions == ()
+    assert request.next_step is not None
+
+
+def test_both_services_are_confirmed_when_both_are_plainly_requested() -> None:
+    request = guided_two(
+        intent_detail="Office cleaning and window cleaning",
+        requirements=["Weekly office cleaning", "Window cleaning twice a year"],
+    )
+
+    assert request.service_confirmation == (
+        "Office cleaning and window cleaning are among the services we offer."
+    )
+
+
+def test_an_uncertain_request_is_not_used_to_confirm_a_service() -> None:
+    flags = (
+        FieldDecision(
+            field="intent_detail",
+            attempt=1,
+            outcome="flagged",
+            reason="model_uncertain",
+            original='"x"',
+        ),
+        FieldDecision(
+            field="requirements",
+            attempt=1,
+            outcome="flagged",
+            reason="model_uncertain",
+            original='"x"',
+        ),
+    )
+    outcome = extraction(
+        {**EXAMPLE, "intent_detail": "Window cleaning", "requirements": ["Window cleaning"]}, flags
+    )
+    result = plan_draft(
+        outcome, qualify(outcome, message_signals(raw_email()), GUIDED_TWO), GUIDED_TWO
+    )
+
+    assert isinstance(result, DraftRequest)
+    assert result.service_confirmation is None

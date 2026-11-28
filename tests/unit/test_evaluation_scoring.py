@@ -1,7 +1,10 @@
 """Field scoring, stage verdicts and safety helpers of the evaluation."""
 
+import pytest
+
 from leadops.evaluation.dataset import FieldExpectation, KnownLimitation
 from leadops.evaluation.scoring import (
+    affirmed_phrase_in,
     compare_stage,
     forbidden_in,
     phrase_in,
@@ -236,3 +239,22 @@ def test_forbidden_phrases_count_even_when_negated() -> None:
     assert score_field("intent_detail", label, "Office cleaning, not pest control").outcome == (
         "forbidden_content"
     )
+
+
+# --- Evaluator corrections (2026-11-28) -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase", "affirmed"),
+    [
+        ("Approximately 2,000 m2", "2,000 m2", True),
+        ("About 2.5 hours a week", "2.5 hours", True),
+        ("Not 2,000 m2", "2,000 m2", False),
+        ("No rush, January is fine", "January", True),
+        ("Clean the office. No windows", "windows", False),
+    ],
+)
+def test_a_comma_or_full_stop_inside_a_number_is_not_a_clause_break(
+    text: str, phrase: str, affirmed: bool
+) -> None:
+    assert affirmed_phrase_in(text, phrase) is affirmed

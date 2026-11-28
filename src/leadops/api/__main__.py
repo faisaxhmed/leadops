@@ -38,6 +38,7 @@ def main() -> None:
         db_path=db_path,
         ttl=timedelta(hours=ApprovalSettings().approval_ttl_hours),
         open_tools=lambda: live.write_tools(db_path),
+        open_mail_tools=lambda: live.mail_write_tools(db_path),
         inbox=live.list_enquiries,
         processor=live.Processor.from_settings,
         max_messages=sync.sync_max_messages,

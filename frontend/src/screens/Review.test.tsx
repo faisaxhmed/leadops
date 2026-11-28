@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Enquiry } from "../api/client";
+import type { Enquiry, Reply } from "../api/client";
 import type { ActionDetail } from "../review/model";
 import { action, enquiry, syncRun } from "../test/factories";
-import { detail, taskDetail } from "../test/reviewFactories";
+import { detail, replyOut, taskDetail } from "../test/reviewFactories";
 import { ReviewScreen } from "./Review";
 
 const MARIA = { displayName: "Maria Holm", reviewerId: "maria.holm" };
@@ -35,6 +35,8 @@ interface Api {
   history?: unknown[];
   /** Answers a state-changing request (and may change what later reads return). */
   onPost?: (path: string, body: unknown) => PostAnswer | Promise<PostAnswer>;
+  /** The customer reply; none when absent. */
+  reply?: Reply | null;
 }
 
 /** The state-changing requests sent, with their bodies. */
@@ -62,6 +64,7 @@ function fakeApi(api: Api) {
       calls.push(`GET ${path}`);
       if (path.startsWith("/api/sync/runs")) return json(200, [syncRun()]);
       if (/^\/api\/enquiries\/[^/]+\/activity$/.test(path)) return json(200, api.history ?? []);
+      if (/^\/api\/enquiries\/[^/]+\/reply$/.test(path)) return json(200, { reply: api.reply ?? null });
       if (path.startsWith("/api/enquiries/")) {
         if (api.failEnquiry === "network") throw new TypeError("offline");
         if (api.failEnquiry) return json(api.failEnquiry, { error: { code: api.failEnquiry === 404 ? "not_found" : "internal_error" } });
@@ -121,7 +124,8 @@ describe("Review & actions (read-only)", () => {
     expect(screen.getByRole("heading", { level: 3, name: "Create a follow-up task" })).toBeVisible();
     expect(screen.getByText("For Sigrid's new lead record")).toBeVisible();
     expect(screen.getByText("Ready for your approval")).toBeVisible();
-    expect(screen.getByText("No Salesforce changes have been made.")).toBeVisible();
+    expect(screen.getByText("LeadOps will add Sigrid to Salesforce and create the follow-up task.")).toBeVisible();
+    expect(screen.getByText("Nothing has been changed yet.")).toBeVisible();
     expect(screen.queryByText(/recommends/i)).toBeNull();
     expect(screen.queryByText("Waiting for your approval")).toBeNull();
   });
@@ -234,7 +238,7 @@ describe("Review & actions (read-only)", () => {
 
     const strip = (await screen.findByRole("heading", { name: "Check before approving" })).closest("section")!;
     expect(
-      within(strip).getByText("Step 1: The first and last name were split automatically. Check they're right."),
+      within(strip).getByText("New lead: The first and last name were split automatically. Check they're right."),
     ).toBeVisible();
   });
 
@@ -277,7 +281,11 @@ describe("Review & actions (read-only)", () => {
         },
       ],
     ]);
-    expect(await screen.findAllByText("Added to Salesforce")).toHaveLength(2);
+    const done = (await screen.findByRole("heading", { name: "What LeadOps did" })).closest("section")!;
+    expect(within(done).getByText("Lead added to Salesforce")).toBeVisible();
+    expect(within(done).getByText("Sigrid Testdal · Nordlys Testkontor AS")).toBeVisible();
+    expect(within(done).getByText("Follow-up task created")).toBeVisible();
+    expect(within(done).queryByText(/Gmail/)).toBeNull();
     expect(document.querySelector(".approval-area")).toBeNull();
   });
 
@@ -392,14 +400,16 @@ describe("Review & actions (read-only)", () => {
     const calls = fakeApi(api);
     renderReview();
 
-    await userEvent.click(await screen.findByRole("button", { name: "Decline" }));
-    expect(screen.getByText("Decline this step?")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const lead = (await screen.findByRole("heading", { name: "Add Sigrid to Salesforce" })).closest("article")!;
+    await userEvent.click(within(lead).getByRole("button", { name: "Decline" }));
+    expect(within(lead).getByText("Decline this change?")).toBeVisible();
+    expect(within(lead).getByText("The follow-up task for this lead can't go ahead without it.")).toBeVisible();
+    await userEvent.click(within(lead).getByRole("button", { name: "Cancel" }));
     expect(posts(calls)).toEqual([]);
-    expect(screen.queryByText("Decline this step?")).toBeNull();
+    expect(screen.queryByText("Decline this change?")).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, decline" }));
+    await userEvent.click(within(lead).getByRole("button", { name: "Decline" }));
+    await userEvent.click(within(lead).getByRole("button", { name: "Yes, decline" }));
     expect(posts(calls)).toEqual([
       ["POST /api/actions/1/reject", { payload_hash: detail().payload_hash, reviewer_id: "maria.holm" }],
     ]);
@@ -542,14 +552,14 @@ describe("Review & actions (read-only)", () => {
     fakeApi({ enquiry: jonas, details: { 5: task } });
     renderReview("j1");
 
-    const card = (await screen.findByRole("heading", { name: "Create a follow-up task" })).closest("article")!;
+    const done = (await screen.findByRole("heading", { name: "What LeadOps did" })).closest("section")!;
     expect(screen.getByText("Completed")).toBeVisible();
     expect(screen.getByRole("heading", { level: 2, name: "Follow-up task added" })).toBeVisible();
-    expect(within(card).getByText("Added to Salesforce")).toBeVisible();
-    expect(document.querySelector(".step__number")).toBeNull();
-    expect(within(card).getByText("For Jonas's existing Salesforce record")).toBeVisible();
-    expect(within(card).getByText("Approved by faisa.")).toBeVisible();
-    expect(within(card).queryByText(/valid until/)).toBeNull();
+    expect(within(done).getByText("Follow-up task created")).toBeVisible();
+    expect(within(done).getByText("“Follow up on enquiry: Office cleaning”")).toBeVisible();
+    expect(within(done).queryByText("Lead added to Salesforce")).toBeNull();
+    expect(document.querySelector(".steps")).toBeNull();
+    expect(screen.queryByText(/valid until/)).toBeNull();
     await userEvent.click(exactChanges());
     expect(screen.queryByText(/Creates one new/)).toBeNull();
     expect(screen.queryByText("Ready for your approval")).toBeNull();
@@ -578,11 +588,13 @@ describe("Review & actions (read-only)", () => {
     fakeApi({ enquiry: SIGRID, details: { 1: detail({ status: "succeeded" }), 2: taskDetail() } });
     renderReview();
 
-    await screen.findByRole("heading", { name: "Add Sigrid to Salesforce" });
+    const done = (await screen.findByRole("heading", { name: "Done so far" })).closest("section")!;
+    expect(within(done).getByText("Lead added to Salesforce")).toBeVisible();
+    expect(within(done).queryByText("Follow-up task created")).toBeNull();
     expect(screen.getByRole("heading", { level: 3, name: "Create a follow-up task" })).toBeVisible();
-    expect(screen.getByText("The remaining changes have not been made.")).toBeVisible();
-    expect(screen.getByText("Added to Salesforce")).toBeVisible();
-    expect(screen.queryByText("No Salesforce changes have been made.")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 3, name: "Add Sigrid to Salesforce" })).toBeNull();
+    expect(screen.getByText("The other changes have not been made yet.")).toBeVisible();
+    expect(screen.queryByText("Nothing has been changed yet.")).toBeNull();
     expect(screen.getByText("Ready for your approval")).toBeVisible();
   });
 
@@ -630,7 +642,7 @@ describe("Review & actions (read-only)", () => {
         name: "This may already be a customer. No new lead was prepared; please check.",
       }),
     ).toBeVisible();
-    expect(screen.getByText("LeadOps didn't prepare any change for this enquiry.")).toBeVisible();
+    expect(screen.getByText("LeadOps didn't prepare any Salesforce change for this enquiry.")).toBeVisible();
     expect(screen.getByText("No new lead, because they may already be in Salesforce.")).toBeVisible();
     const checks = screen.getByRole("heading", { name: "Quick checks" }).closest("section")!;
     expect(within(checks).getByText("Possible existing customer").closest(".check")).toHaveClass("check--risk");
@@ -723,10 +735,10 @@ describe("Review & actions (read-only)", () => {
 
     expect(await screen.findByText("This change can't be shown")).toBeInTheDocument();
     expect(screen.getByText(/failed LeadOps' safety check, so it can't be shown or approved/)).toBeInTheDocument();
-    expect(screen.getByText("Step 1 failed LeadOps' safety check and can't be shown or approved.")).toBeVisible();
+    expect(screen.getByText("A proposed Salesforce change failed LeadOps' safety check and can't be shown or approved.")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Create a follow-up task" })).toBeInTheDocument();
     expect(screen.queryByText("Testdal")).not.toBeInTheDocument();
-    expect(screen.queryByText("No Salesforce changes have been made.")).toBeNull();
+    expect(screen.queryByText("Nothing has been changed yet.")).toBeNull();
   });
 
   it("says so when the enquiry doesn't exist", async () => {
@@ -772,5 +784,503 @@ describe("Review & actions (read-only)", () => {
     await userEvent.click(screen.getByRole("link", { name: "Back to Enquiries" }));
 
     expect(screen.getByTestId("location")).toHaveTextContent("/enquiries?category=done");
+  });
+});
+
+describe("The plan with a customer reply", () => {
+  const REPLY_ACTION = action({ row_id: 3, kind: "mail.create_reply_draft" });
+  const WITH_REPLY = enquiry({ ...SIGRID, actions: [...SIGRID.actions, REPLY_ACTION] });
+  const REPLY_TEXT =
+    "Hi Sigrid,\n\nThank you for your enquiry about weekly office cleaning.\n\nKind regards,\nBrightwell Facility Services";
+  const COMPLETED = { status: 200, body: { run_id: 1, outcome: "completed", reports: [], not_attempted: [] } };
+  const LEAD_HASH = detail().payload_hash;
+  const TASK_HASH = taskDetail().payload_hash;
+  const succeededTask = () =>
+    taskDetail({ status: "succeeded", attempts: 1, dependency: { ...taskDetail().dependency!, status: "succeeded" } });
+
+  function replyItem() {
+    return screen.getByRole("heading", { level: 3, name: "Reply to Sigrid" }).closest("article") as HTMLElement;
+  }
+
+  function footer() {
+    return document.querySelector(".approval-area") as HTMLElement;
+  }
+
+  it("shows every proposal upfront, with the reply as a readable email before any approval", async () => {
+    const calls = fakeApi({ enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() });
+    renderReview();
+
+    expect(await screen.findByRole("heading", { level: 2, name: "LeadOps is ready to" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "Add Sigrid to Salesforce" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "Create a follow-up task" })).toBeVisible();
+    const item = replyItem();
+    const preview = within(item).getByRole("group", { name: "Email preview" });
+    expect(within(preview).getByText("sigrid.testdal@nordlys-testkontor.example")).toBeVisible();
+    expect(within(preview).getByText("The address the email came from")).toBeVisible();
+    expect(within(preview).getByText("Re: Office cleaning quote request - Nordlys Testkontor AS")).toBeVisible();
+    expect(preview.querySelector(".mail-preview__text")).toHaveTextContent(/Thank you for your enquiry about weekly office cleaning\./);
+    expect(within(preview).getByText("Written by LeadOps and checked")).toBeVisible();
+    expect(within(item).queryByRole("textbox")).toBeNull();
+    expect(within(item).getByRole("button", { name: "Edit response" })).toBeEnabled();
+
+    // Every proposal is included by default; one approval covers them.
+    for (const name of ["Include: Add Sigrid to Salesforce", "Include: Create a follow-up task", "Include: the reply"]) {
+      expect(screen.getByRole("checkbox", { name })).toBeChecked();
+    }
+    expect(within(footer()).getByText(
+      "LeadOps will add Sigrid to Salesforce, create the follow-up task and save the reply to your Gmail drafts.",
+    )).toBeVisible();
+    expect(within(footer()).getByText(/No email is sent: you review and send the reply from Gmail\./)).toBeVisible();
+    expect(screen.getAllByRole("button", { name: /^Approve/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Approve & let LeadOps handle it" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("approves everything with one click: the Salesforce plan, then the exact reply, and shows only what succeeded", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) => {
+      if (path.endsWith("/plan/run")) {
+        api.details = { 1: detail({ status: "succeeded", attempts: 1 }), 2: succeededTask() };
+        api.enquiry = { ...WITH_REPLY, next_step: "review_reply", next_row_id: 3 };
+        return COMPLETED;
+      }
+      api.reply = replyOut({}, { status: "succeeded", draft_id: "r-1", attempts: 1 });
+      api.enquiry = { ...WITH_REPLY, stage: "done", next_step: null, next_row_id: null, resolution: "added" };
+      return { status: 200, body: {} };
+    };
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    expect(posts(calls)).toEqual([
+      [
+        "POST /api/enquiries/m1/plan/run",
+        { reviewer_id: "maria.holm", actions: [{ row_id: 1, payload_hash: LEAD_HASH }, { row_id: 2, payload_hash: TASK_HASH }] },
+      ],
+      [
+        "POST /api/enquiries/m1/reply/save",
+        { row_id: 3, payload_hash: "c".repeat(64), reviewer_id: "maria.holm", acknowledge_warnings: false },
+      ],
+    ]);
+    const done = (await screen.findByRole("heading", { name: "What LeadOps did" })).closest("section")!;
+    expect(within(done).getAllByRole("listitem").map((item) => item.querySelector(".outcome__title")?.textContent)).toEqual([
+      "Lead added to Salesforce",
+      "Follow-up task created",
+      "Customer response saved to Gmail drafts",
+    ]);
+    expect(within(done).getByText("To sigrid.testdal@nordlys-testkontor.example")).toBeVisible();
+    const gmail = within(done).getByRole("link", { name: "Open Gmail drafts" });
+    expect(gmail).toHaveAttribute("href", "https://mail.google.com/mail/#drafts");
+    expect(gmail).toHaveAttribute("target", "_blank");
+    expect(within(done).getByText("The response is waiting in your Gmail drafts, ready for you to review and send.")).toBeVisible();
+    expect(screen.getByText(REPLY_TEXT.split("\n")[2]!, { exact: false })).not.toBeVisible();
+    await userEvent.click(within(done).getByText("View the saved response"));
+    expect(done.querySelector(".mail-preview__text")).toBeVisible();
+    expect(footer()).toBeNull();
+  });
+
+  it("leaves the reply out of the approval when it is unticked, and keeps it waiting", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = () => COMPLETED;
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Include: the reply" }));
+    expect(within(replyItem()).getByText("Left out of this approval")).toBeVisible();
+    expect(within(footer()).getByText("LeadOps will add Sigrid to Salesforce and create the follow-up task.")).toBeVisible();
+    expect(within(footer()).getByText("Left out: the reply. It stays here for later; nothing is declined.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    expect(posts(calls).map(([request]) => request)).toEqual(["POST /api/enquiries/m1/plan/run"]);
+  });
+
+  it("approves only the included Salesforce change on its own when another is left out", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) => {
+      if (path.endsWith("/execute")) {
+        api.details = { 1: detail({ status: "succeeded", attempts: 1 }), 2: taskDetail({ dependency: { ...taskDetail().dependency!, status: "succeeded" } }) };
+        return { status: 200, body: { row_id: 1, status: "succeeded", code: null, record_id: "00Q1", attempt: 1 } };
+      }
+      if (path.endsWith("/reply/save")) api.reply = replyOut({}, { status: "succeeded", attempts: 1 });
+      return { status: 200, body: {} };
+    };
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Include: Create a follow-up task" }));
+    expect(within(footer()).getByText(
+      "LeadOps will add Sigrid to Salesforce and save the reply to your Gmail drafts.",
+    )).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    expect(posts(calls)).toEqual([
+      ["POST /api/actions/1/approve", { payload_hash: LEAD_HASH, reviewer_id: "maria.holm" }],
+      ["POST /api/actions/1/execute", { payload_hash: LEAD_HASH, reviewer_id: "maria.holm" }],
+      [
+        "POST /api/enquiries/m1/reply/save",
+        { row_id: 3, payload_hash: "c".repeat(64), reviewer_id: "maria.holm", acknowledge_warnings: false },
+      ],
+    ]);
+    // The task was never approved: it is still waiting for a decision.
+    expect(await screen.findByRole("heading", { name: "Done so far" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "Create a follow-up task" })).toBeVisible();
+  });
+
+  it("leaves a task out together with the new lead it belongs to", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = () => ({ status: 200, body: {} });
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Include: Add Sigrid to Salesforce" }));
+    const task = screen.getByRole("checkbox", { name: "Include: Create a follow-up task" });
+    expect(task).not.toBeChecked();
+    expect(task).toBeDisabled();
+    expect(screen.getByText("Left out with the new lead it belongs to")).toBeVisible();
+    expect(within(footer()).getByText("LeadOps will save the reply to your Gmail drafts.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Approve & save to Gmail drafts" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Approve & save to Gmail drafts" }));
+
+    expect(posts(calls).map(([request]) => request)).toEqual(["POST /api/enquiries/m1/reply/save"]);
+  });
+
+  it("offers nothing to approve when every proposal is left out", async () => {
+    fakeApi({ enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() });
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Include: Add Sigrid to Salesforce" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Include: the reply" }));
+    expect(within(footer()).getByText("Choose at least one proposal to approve.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Approve & let LeadOps handle it" })).toBeDisabled();
+  });
+
+  it("still saves the chosen reply when a Salesforce change does not succeed, and says only what was done", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) => {
+      if (path.endsWith("/reply/save")) {
+        api.reply = replyOut({}, { status: "succeeded", attempts: 1 });
+        return { status: 200, body: {} };
+      }
+      api.details = {
+        1: detail({ status: "succeeded", attempts: 1 }),
+        2: taskDetail({ status: "not_sent", attempts: 1, dependency: { ...taskDetail().dependency!, status: "succeeded" } }),
+      };
+      api.enquiry = { ...WITH_REPLY, stage: "needs_attention", next_step: "retry_possible", next_row_id: 2 };
+      return { status: 200, body: { run_id: 1, outcome: "stopped", reports: [], not_attempted: [] } };
+    };
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    expect(posts(calls).map(([request]) => request)).toEqual([
+      "POST /api/enquiries/m1/plan/run",
+      "POST /api/enquiries/m1/reply/save",
+    ]);
+    const done = (await screen.findByRole("heading", { name: "Done so far" })).closest("section")!;
+    expect(within(done).getAllByRole("listitem").map((item) => item.querySelector(".outcome__title")?.textContent)).toEqual([
+      "Lead added to Salesforce",
+      "Customer response saved to Gmail drafts",
+    ]);
+    expect(screen.queryByText("Follow-up task created")).toBeNull();
+    expect(screen.getByText("Step 2 wasn't added")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("withdraws a single approval whose attempt could not start", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) =>
+      path.endsWith("/execute") ? { status: 503, body: { error: { code: "crm_unavailable" } } } : { status: 200, body: {} };
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Include: Create a follow-up task" }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't connect to Salesforce, so nothing was sent");
+    expect(posts(calls)).toEqual([
+      ["POST /api/actions/1/approve", { payload_hash: LEAD_HASH, reviewer_id: "maria.holm" }],
+      ["POST /api/actions/1/execute", { payload_hash: LEAD_HASH, reviewer_id: "maria.holm" }],
+      ["POST /api/actions/1/revoke", { payload_hash: LEAD_HASH, reviewer_id: "maria.holm" }],
+      [
+        "POST /api/enquiries/m1/reply/save",
+        { row_id: 3, payload_hash: "c".repeat(64), reviewer_id: "maria.holm", acknowledge_warnings: false },
+      ],
+    ]);
+  });
+
+  it("reports a reply that wasn't saved after the Salesforce changes were made", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) => {
+      if (path.endsWith("/plan/run")) {
+        api.details = { 1: detail({ status: "succeeded", attempts: 1 }), 2: succeededTask() };
+        return COMPLETED;
+      }
+      api.reply = replyOut({}, { status: "not_sent", attempts: 1 });
+      api.enquiry = { ...WITH_REPLY, stage: "needs_attention", next_step: "retry_possible", next_row_id: 3 };
+      return { status: 200, body: {} };
+    };
+    fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Approve & let LeadOps handle it" }));
+
+    const done = (await screen.findByRole("heading", { name: "Done so far" })).closest("section")!;
+    expect(within(done).getByText("Lead added to Salesforce")).toBeVisible();
+    expect(within(done).getByText("Follow-up task created")).toBeVisible();
+    expect(within(done).queryByText("Customer response saved to Gmail drafts")).toBeNull();
+    expect(within(done).queryByRole("link", { name: "Open Gmail drafts" })).toBeNull();
+    expect(within(replyItem()).getByText(/The draft wasn't saved: Gmail couldn't be reached/)).toBeVisible();
+    expect(within(replyItem()).getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("edits the reply as a new version, then needs its warnings confirmed before approving", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = (path) => {
+      if (path.endsWith("/reply/revise")) {
+        api.reply = replyOut(
+          {},
+          {
+            row_id: 4,
+            version: 2,
+            source: "edited",
+            payload_hash: "d".repeat(64),
+            body: "Hi Sigrid,\n\nWe can start on Monday. The price is 4500 NOK.",
+            warnings: ["availability_or_commitment", "currency_or_percent"],
+          },
+        );
+        return { status: 200, body: {} };
+      }
+      if (path.endsWith("/plan/run")) return COMPLETED;
+      return { status: 200, body: {} };
+    };
+    const calls = fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await within(await screen.findByRole("article", { name: "Reply to Sigrid" })).findByRole("button", { name: "Edit response" }));
+    const box = within(replyItem()).getByRole("textbox", { name: "Message" });
+    expect(box).toHaveValue(REPLY_TEXT);
+    const approve = screen.getByRole("button", { name: "Approve & let LeadOps handle it" });
+    expect(approve).toBeDisabled();
+    expect(within(footer()).getByText("Finish editing the reply first: save or cancel your changes.")).toBeVisible();
+    await userEvent.clear(box);
+    await userEvent.type(box, "Hi Sigrid, we can start on Monday. The price is 4500 NOK.");
+    await userEvent.click(within(replyItem()).getByRole("button", { name: "Save changes" }));
+    expect(posts(calls)[0]).toEqual([
+      "POST /api/enquiries/m1/reply/revise",
+      { row_id: 3, payload_hash: "c".repeat(64), body: "Hi Sigrid, we can start on Monday. The price is 4500 NOK.", reviewer_id: "maria.holm" },
+    ]);
+
+    expect(await within(replyItem()).findByText("Edited by you · version 2")).toBeVisible();
+    expect(within(replyItem()).getByText("commits to availability, a start, a booking or a guarantee")).toBeVisible();
+    expect(within(replyItem()).getByText("mentions a price, currency or percentage")).toBeVisible();
+    expect(approve).toBeDisabled();
+    expect(within(footer()).getByText("Confirm the reply's check points first.")).toBeVisible();
+    await userEvent.click(within(replyItem()).getByRole("checkbox", { name: /checked these points/ }));
+    await userEvent.click(approve);
+    expect(posts(calls).at(-1)).toEqual([
+      "POST /api/enquiries/m1/reply/save",
+      { row_id: 4, payload_hash: "d".repeat(64), reviewer_id: "maria.holm", acknowledge_warnings: true },
+    ]);
+  });
+
+  it("cancels an edit without changing anything", async () => {
+    const calls = fakeApi({ enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() });
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edit response" }));
+    await userEvent.type(within(replyItem()).getByRole("textbox", { name: "Message" }), " more");
+    await userEvent.click(within(replyItem()).getByRole("button", { name: "Cancel" }));
+
+    expect(within(replyItem()).queryByRole("textbox")).toBeNull();
+    expect(replyItem().querySelector(".mail-preview__text")).toHaveTextContent(/Kind regards,\s*Brightwell Facility Services$/);
+    expect(screen.getByRole("button", { name: "Approve & let LeadOps handle it" })).toBeEnabled();
+    expect(posts(calls)).toEqual([]);
+  });
+
+  it("explains a security block on an edit and keeps the text", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = () => ({ status: 422, body: { error: { code: "reply_blocked", error_code: "irregular_characters" } } });
+    fakeApi(api);
+    renderReview();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edit response" }));
+    await userEvent.type(within(replyItem()).getByRole("textbox", { name: "Message" }), " more");
+    await userEvent.click(within(replyItem()).getByRole("button", { name: "Save changes" }));
+    expect(await within(replyItem()).findByRole("alert")).toHaveTextContent(/invisible or control characters/);
+    expect(within(replyItem()).getByRole("textbox", { name: "Message" })).toHaveValue(REPLY_TEXT + " more");
+  });
+
+  it("declines the reply on its own, after confirmation", async () => {
+    const api: Api = { enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() };
+    api.onPost = () => {
+      api.reply = replyOut({ can_compose: true }, { status: "rejected" });
+      return { status: 200, body: {} };
+    };
+    const calls = fakeApi(api);
+    renderReview();
+
+    const item = await screen.findByRole("article", { name: "Reply to Sigrid" });
+    await userEvent.click(within(item).getByRole("button", { name: "Decline" }));
+    await userEvent.click(within(item).getByRole("button", { name: "Yes, decline" }));
+
+    expect(posts(calls)).toEqual([
+      ["POST /api/actions/3/reject", { payload_hash: "c".repeat(64), reviewer_id: "maria.holm" }],
+    ]);
+    expect(await within(replyItem()).findByText("Declined. Nothing was saved.")).toBeVisible();
+    expect(within(replyItem()).getByRole("button", { name: "Write a reply yourself" })).toBeEnabled();
+    // The Salesforce changes are still offered.
+    expect(within(footer()).getByText("LeadOps will add Sigrid to Salesforce and create the follow-up task.")).toBeVisible();
+  });
+
+  it("makes the reply the primary action of a clarification-only enquiry", async () => {
+    const clarify = enquiry({
+      ...SIGRID,
+      company: null,
+      classification: "needs_clarification",
+      missing: ["company"],
+      actions: [REPLY_ACTION],
+      next_step: "review_reply",
+      next_row_id: 3,
+    });
+    const api: Api = { enquiry: clarify, reply: replyOut({ draft_kind: "clarification", required_topics: ["company"] }) };
+    api.onPost = () => ({ status: 200, body: {} });
+    const calls = fakeApi(api);
+    renderReview();
+
+    const item = (await screen.findByRole("heading", { level: 3, name: "Ask Sigrid for their company name" })).closest("article")!;
+    expect(within(item).getByText("This reply asks the customer for their company name.")).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: /Include/ })).toBeNull();
+    expect(screen.getByText("No Salesforce changes for this enquiry.")).toBeVisible();
+    expect(screen.queryByText("LeadOps didn't prepare any Salesforce change for this enquiry.")).toBeNull();
+    expect(screen.queryByText("View exactly what LeadOps will change")).toBeNull();
+    expect(within(footer()).getByText("LeadOps will save the clarification email to your Gmail drafts.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Approve & let LeadOps handle it" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Approve & save to Gmail drafts" }));
+    expect(posts(calls).map(([request]) => request)).toEqual(["POST /api/enquiries/m1/reply/save"]);
+  });
+
+  it("gives a clear path to write the reply when the AI draft was blocked, without showing that text", async () => {
+    const api: Api = {
+      enquiry: WITH_REPLY,
+      details: { 1: detail(), 2: taskDetail() },
+      reply: replyOut({ ai_draft_status: "blocked", ai_block_reason: "policy_violation", can_compose: true }, null),
+    };
+    api.onPost = () => ({ status: 200, body: {} });
+    const calls = fakeApi(api);
+    renderReview();
+
+    const item = (await screen.findByRole("heading", { level: 3, name: "Write a reply to Sigrid" })).closest("article")!;
+    expect(within(item).getByText(/didn't pass the safety checks, so it was discarded/)).toBeVisible();
+    const box = within(item).getByRole("textbox", { name: "Your reply" });
+    expect(box).toHaveValue("");
+    // The Salesforce changes can still be approved; the reply isn't part of it yet.
+    expect(screen.queryByRole("checkbox", { name: "Include: the reply" })).toBeNull();
+    expect(within(footer()).getByText("LeadOps will add Sigrid to Salesforce and create the follow-up task.")).toBeVisible();
+    await userEvent.type(box, "Hi Sigrid, thank you for your enquiry.");
+    await userEvent.click(within(item).getByRole("button", { name: "Save reply" }));
+    expect(posts(calls)).toEqual([
+      ["POST /api/enquiries/m1/reply/compose", { body: "Hi Sigrid, thank you for your enquiry.", reviewer_id: "maria.holm" }],
+    ]);
+  });
+
+  it("names a demo reply as a hand-written example, not AI output", async () => {
+    const marker = document.createElement("meta");
+    marker.name = "leadops-mode";
+    marker.content = "demo";
+    document.head.append(marker);
+    try {
+      fakeApi({ enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() });
+      renderReview();
+      const item = await screen.findByRole("article", { name: "Reply to Sigrid" });
+      expect(within(item).getByText("Hand-written demo example standing in for the AI, checked by LeadOps")).toBeVisible();
+      expect(within(item).queryByText("Written by LeadOps and checked")).toBeNull();
+    } finally {
+      marker.remove();
+    }
+  });
+
+  it("says the reply will be saved before approval, not that it was", async () => {
+    fakeApi({ enquiry: WITH_REPLY, details: { 1: detail(), 2: taskDetail() }, reply: replyOut() });
+    renderReview();
+
+    const item = await screen.findByRole("article", { name: "Reply to Sigrid" });
+    expect(within(item).getByText("Save to your Gmail drafts for you to review and send.")).toBeVisible();
+    expect(within(item).queryByText(/^Saved to your Gmail drafts/)).toBeNull();
+  });
+
+  it("names a reply-only, manual-review enquiry without saying nothing was prepared", async () => {
+    const manual = enquiry({
+      ...SIGRID,
+      actions: [REPLY_ACTION],
+      stage: "needs_attention",
+      next_step: "manual_review",
+      next_row_id: null,
+    });
+    fakeApi({ enquiry: manual, reply: replyOut() });
+    renderReview();
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "This one needs your judgement. No Salesforce change was prepared; a reply is ready for you to review.",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByText(/didn't prepare any change/)).toBeNull();
+    expect(screen.getByText("No Salesforce changes for this enquiry.")).toBeVisible();
+  });
+
+  it("offers no editor without a reply address", async () => {
+    fakeApi({
+      enquiry: WITH_REPLY,
+      details: { 1: detail(), 2: taskDetail() },
+      reply: replyOut({ recipient: null, recipient_source: null, no_recipient_reason: "no_reply_address" }, null),
+    });
+    renderReview();
+
+    const item = (await screen.findByRole("heading", { level: 3, name: "Reply to Sigrid" })).closest("article")!;
+    expect(within(item).getByText(/came from a no-reply address/)).toBeVisible();
+    expect(within(item).queryByRole("textbox")).toBeNull();
+    expect(within(item).queryByRole("group", { name: "Email preview" })).toBeNull();
+  });
+
+  it("asks to check Gmail after an uncertain outcome", async () => {
+    const api: Api = {
+      enquiry: WITH_REPLY,
+      details: { 1: detail(), 2: taskDetail() },
+      reply: replyOut({}, { status: "outcome_unknown", error_code: "transport" }),
+    };
+    api.onPost = () => ({ status: 200, body: {} });
+    const calls = fakeApi(api);
+    renderReview();
+
+    const item = await screen.findByRole("article", { name: "Reply to Sigrid" });
+    expect(within(item).getByText(/confirmed whether the draft was saved/)).toBeVisible();
+    await userEvent.click(within(item).getByRole("button", { name: "Check Gmail" }));
+    expect(posts(calls)).toEqual([["POST /api/actions/3/reconcile", { payload_hash: "c".repeat(64) }]]);
+  });
+
+  it("lets the reply be approved on its own while a Salesforce change waits to be added", async () => {
+    const grant = { authorizer_id: "maria.holm", interface: "dashboard", created_at: "2026-11-21T19:00:00Z", expires_at: "2026-11-22T19:00:00Z" };
+    const api: Api = {
+      enquiry: { ...WITH_REPLY, next_step: "add_to_salesforce" },
+      details: { 1: detail({ status: "approved", grant }), 2: taskDetail() },
+      reply: replyOut(),
+    };
+    api.onPost = () => ({ status: 200, body: {} });
+    const calls = fakeApi(api);
+    renderReview();
+
+    expect(await screen.findByRole("button", { name: "Let LeadOps proceed" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Approve & let LeadOps handle it" })).toBeNull();
+    await userEvent.click(within(replyItem()).getByRole("button", { name: "Approve & save to Gmail drafts" }));
+    expect(posts(calls)).toEqual([
+      [
+        "POST /api/enquiries/m1/reply/save",
+        { row_id: 3, payload_hash: "c".repeat(64), reviewer_id: "maria.holm", acknowledge_warnings: false },
+      ],
+    ]);
   });
 });

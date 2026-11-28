@@ -29,6 +29,7 @@ from leadops.evaluation.models import (
     TemplateDraftingModel,
     build_real_models,
 )
+from leadops.evaluation.profile_changes import load_profile_changes, profile_refusal
 from leadops.evaluation.report import (
     build_results,
     case_record,
@@ -60,6 +61,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--final", action="store_true", help="allow the held-out split")
     parser.add_argument("--confirm-billed", action="store_true", help="allow model mode")
     parser.add_argument("--baseline", type=Path, help="results.json of a run to compare with")
+    parser.add_argument(
+        "--accept-profile-change",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="evaluate the current profile against labels written for an earlier one, "
+        "naming each recorded change in evaluation/dataset/profile_changes.yaml in order",
+    )
     parser.add_argument(
         "--review-sample",
         type=float,
@@ -99,8 +108,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"unknown case IDs: {sorted(unknown)}", file=sys.stderr)
             return USAGE_ERROR
     profile = load_business_profile()
-    if profile.fingerprint != dataset.profile_fingerprint:
-        print("the business profile changed since the labels were written", file=sys.stderr)
+    profile_refused = profile_refusal(
+        dataset.profile_fingerprint,
+        profile.fingerprint,
+        load_profile_changes(),
+        args.accept_profile_change,
+    )
+    if profile_refused:
+        print(profile_refused, file=sys.stderr)
         return USAGE_ERROR
 
     models: ModelFactory
@@ -162,6 +177,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dataset_file": dataset_path.as_posix(),
         "dataset_sha256": hashlib.sha256(dataset_path.read_bytes()).hexdigest(),
         "profile_fingerprint": profile.fingerprint,
+        "labels_profile_fingerprint": dataset.profile_fingerprint,
+        "accepted_profile_changes": list(args.accept_profile_change),
         "case_filter": args.cases,
         "stopped_on_configuration_failure": any(configuration_failure(r) for r in runs),
         "cases_requested": len(cases),

@@ -342,7 +342,7 @@ def test_requests_with_extra_fields_or_wrong_types_are_refused(
     assert world.dump() == before
 
 
-def test_the_only_state_changing_routes_are_single_actions_plans_and_sync(world: World) -> None:
+def test_only_actions_plans_replies_and_sync_change_state(world: World) -> None:
     routes = {
         (method, route.path)
         for route in world.app().routes
@@ -358,6 +358,9 @@ def test_the_only_state_changing_routes_are_single_actions_plans_and_sync(world:
         "/api/actions/{row_id}/retry",
         "/api/actions/{row_id}/revoke",
         "/api/enquiries/{gmail_id}/plan/run",
+        "/api/enquiries/{gmail_id}/reply/compose",
+        "/api/enquiries/{gmail_id}/reply/revise",
+        "/api/enquiries/{gmail_id}/reply/save",
         "/api/sync",
     ]
 

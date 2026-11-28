@@ -46,6 +46,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -66,6 +67,7 @@ from leadops.api.schemas import (
     ActivityEventOut,
     ActivityOut,
     ApprovalOut,
+    ComposeReplyRequest,
     DecisionRequest,
     EnquiryOut,
     ErrorBody,
@@ -75,8 +77,13 @@ from leadops.api.schemas import (
     PlanOut,
     PlanRequest,
     ReconcileRequest,
+    ReplyEnvelopeOut,
+    ReplyOut,
     ReportOut,
     RetryOut,
+    ReviseReplyRequest,
+    SaveReplyOut,
+    SaveReplyRequest,
     SyncRequest,
     SyncRunOut,
 )
@@ -93,6 +100,8 @@ _STATUS_BY_CODE = {
     "not_found": 404,
     "invalid_reviewer": 422,
     "crm_unavailable": 503,
+    "mail_unavailable": 503,
+    "reply_blocked": 422,
     "sync_not_configured": 503,
     "sync_unavailable": 503,
 }
@@ -128,6 +137,8 @@ class Services:
     max_messages: int
     list_limit: int
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # The write-mode mail session that saves approved reply drafts (never sends).
+    open_mail_tools: OpenTools | None = None
     # Extra SyncService settings (stale_after, heartbeat_interval, max_wait).
     sync_options: dict[str, Any] = field(default_factory=dict)
 
@@ -347,7 +358,12 @@ def create_app(
         app_service = service(conn)
         reviewer = _reviewer(body.reviewer_id)
         report = await _shielded(
-            app_service.execute, row_id, body.payload_hash, reviewer, services.open_tools
+            app_service.execute,
+            row_id,
+            body.payload_hash,
+            reviewer,
+            services.open_tools,
+            services.open_mail_tools,
         )
         return _attempted(report)
 
@@ -355,7 +371,11 @@ def create_app(
     async def reconcile(conn: Connection, row_id: RowId, body: ReconcileRequest) -> ReportOut:
         app_service = service(conn)
         report = await _shielded(
-            app_service.reconcile, row_id, body.payload_hash, services.open_tools
+            app_service.reconcile,
+            row_id,
+            body.payload_hash,
+            services.open_tools,
+            services.open_mail_tools,
         )
         return _attempted(report)
 
@@ -364,7 +384,12 @@ def create_app(
         app_service = service(conn)
         reviewer = _reviewer(body.reviewer_id)
         result = await _shielded(
-            app_service.retry, row_id, body.payload_hash, reviewer, services.open_tools
+            app_service.retry,
+            row_id,
+            body.payload_hash,
+            reviewer,
+            services.open_tools,
+            services.open_mail_tools,
         )
         _attempted(result.report)
         return RetryOut.of(result)
@@ -384,6 +409,63 @@ def create_app(
             app_service.run_plan, gmail_id, items, reviewer, services.open_tools
         )
         return PlanOut.of(result)
+
+    # Customer reply
+
+    @app.get("/api/enquiries/{gmail_id}/reply", response_model=ReplyEnvelopeOut)
+    async def get_reply(
+        conn: Connection, gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)]
+    ) -> ReplyEnvelopeOut:
+        app_service = service(conn)
+        app_service.enquiry(gmail_id)  # not_found for an unknown enquiry
+        view = app_service.reply(gmail_id)
+        return ReplyEnvelopeOut(reply=None if view is None else ReplyOut.of(view))
+
+    @app.post("/api/enquiries/{gmail_id}/reply/revise", response_model=ReplyOut)
+    async def revise_reply(
+        conn: Connection,
+        gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)],
+        body: ReviseReplyRequest,
+    ) -> ReplyOut:
+        """Save an edited body as a new version; any approval of the old one is void."""
+        view = service(conn).revise_reply(
+            gmail_id, body.row_id, body.payload_hash, body.body, _reviewer(body.reviewer_id)
+        )
+        return ReplyOut.of(view)
+
+    @app.post("/api/enquiries/{gmail_id}/reply/compose", response_model=ReplyOut)
+    async def compose_reply(
+        conn: Connection,
+        gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)],
+        body: ComposeReplyRequest,
+    ) -> ReplyOut:
+        view = service(conn).compose_reply(gmail_id, body.body, _reviewer(body.reviewer_id))
+        return ReplyOut.of(view)
+
+    @app.post("/api/enquiries/{gmail_id}/reply/save", response_model=SaveReplyOut)
+    async def save_reply(
+        conn: Connection,
+        gmail_id: Annotated[str, PathParam(pattern=_GMAIL_ID)],
+        body: SaveReplyRequest,
+    ) -> SaveReplyOut:
+        """Approve exactly this version and save it as a Gmail draft. Never sends."""
+        if services.open_mail_tools is None:
+            raise ApiError("mail_unavailable")
+        app_service = service(conn)
+        report = await _shielded(
+            partial(
+                app_service.save_reply,
+                acknowledged_warnings=body.acknowledge_warnings,
+            ),
+            gmail_id,
+            body.row_id,
+            body.payload_hash,
+            _reviewer(body.reviewer_id),
+            services.open_mail_tools,
+        )
+        view = app_service.reply(gmail_id)
+        assert view is not None
+        return SaveReplyOut(report=ReportOut.of(report), reply=ReplyOut.of(view))
 
     # Sync now
 
@@ -443,8 +525,9 @@ async def _shielded(operation: Callable[..., Awaitable[Any]], *args: Any) -> Any
     with anyio.CancelScope(shield=True):
         try:
             return await operation(*args)
-        except WriteSessionUnavailable:
-            raise ApiError("crm_unavailable") from None
+        except WriteSessionUnavailable as exc:
+            code = "mail_unavailable" if exc.server == "mail" else "crm_unavailable"
+            raise ApiError(code) from None
 
 
 def _attempted(report: Report) -> ReportOut:

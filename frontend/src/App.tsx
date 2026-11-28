@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Route, Routes } from "react-router-dom";
 
+import { isDemo } from "./demo";
 import { loadReviewer, type Reviewer } from "./reviewer";
 import { ActivityScreen } from "./screens/Activity";
 import { EnquiriesScreen } from "./screens/Enquiries";
@@ -11,7 +12,21 @@ import { SetupScreen } from "./screens/Setup";
 
 export function App() {
   const [reviewer, setReviewer] = useState<Reviewer | null>(() => loadReviewer());
-  if (!reviewer) return <SetupScreen onDone={setReviewer} />;
+  const [demo] = useState(isDemo);
+  return (
+    <>
+      {demo && (
+        <p className="demo-notice" role="note">
+          <strong>Demo</strong> Gmail, Salesforce and the AI are simulated. Replies are hand-written examples, not AI
+          output.
+        </p>
+      )}
+      {reviewer ? <Screens reviewer={reviewer} /> : <SetupScreen onDone={setReviewer} />}
+    </>
+  );
+}
+
+function Screens({ reviewer }: { reviewer: Reviewer }) {
   return (
     <Routes>
       <Route path="/" element={<OverviewScreen reviewer={reviewer} />} />

@@ -1,5 +1,6 @@
 import type { components } from "../api/schema";
 import type { Enquiry, SyncRun } from "../api/client";
+import { REPLY_KIND } from "../api/client";
 
 export type ActivityEvent = components["schemas"]["ActivityEventOut"];
 export type Activity = components["schemas"]["ActivityOut"];
@@ -21,7 +22,32 @@ export interface Entry {
 }
 
 function thing(event: ActivityEvent): string {
+  if (event.kind === REPLY_KIND) return "the reply draft";
   return event.kind === "crm.create_lead" ? "the new lead" : "the follow-up task";
+}
+
+/** One status change of a customer reply: saved to Gmail drafts, never sent. */
+function replyEventLine(event: ActivityEvent, who: string | null): { text: string; tone: Tone } | null {
+  switch (event.to_status) {
+    case "executing":
+      return { text: "LeadOps started saving the reply as a Gmail draft", tone: "plain" };
+    case "succeeded":
+      return { text: "The reply was saved as a Gmail draft (not sent)", tone: "done" };
+    case "failed":
+      return { text: "Gmail didn't accept the reply draft", tone: "problem" };
+    case "not_sent":
+      return { text: "The reply draft wasn't saved in Gmail", tone: "problem" };
+    case "outcome_unknown":
+      return { text: "It isn't confirmed whether the reply draft was saved in Gmail", tone: "problem" };
+    case "retry_allowed":
+      return who
+        ? { text: `${who} allowed another try at the reply draft`, tone: "plain" }
+        : { text: "Gmail has no copy of the reply draft, so it can be saved again", tone: "plain" };
+    case "superseded":
+      return { text: "The reply was replaced by an edited version", tone: "plain" };
+    default:
+      return null;
+  }
 }
 
 function capitalised(text: string): string {
@@ -37,6 +63,10 @@ function person(actor: string): string | null {
 export function eventLine(event: ActivityEvent): { text: string; tone: Tone } {
   const what = thing(event);
   const who = person(event.actor);
+  if (event.kind === REPLY_KIND) {
+    const line = replyEventLine(event, who);
+    if (line) return line;
+  }
   switch (event.to_status) {
     case "proposed":
       return { text: `LeadOps proposed ${what}`, tone: "plain" };
@@ -120,11 +150,22 @@ function continues(group: ActivityEvent[], event: ActivityEvent): boolean {
 }
 
 function thingName(kind: string): string {
+  if (kind === REPLY_KIND) return "reply draft";
   return kind === "crm.create_lead" ? "lead" : "follow-up task";
 }
 
+const REPLY_OUTCOMES: Record<string, string> = {
+  succeeded: "saved in Gmail (not sent)",
+  failed: "not accepted by Gmail",
+  not_sent: "not saved in Gmail",
+  outcome_unknown: "not confirmed in Gmail",
+  executing: "being saved in Gmail",
+  approved: "approved, not saved yet",
+};
+
 /** Where one change ended up within the group, in words. */
 function outcome(last: ActivityEvent): string {
+  if (last.kind === REPLY_KIND && REPLY_OUTCOMES[last.to_status]) return REPLY_OUTCOMES[last.to_status]!;
   switch (last.to_status) {
     case "succeeded":
       return "added to Salesforce";

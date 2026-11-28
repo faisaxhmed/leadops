@@ -123,6 +123,21 @@ describe("Needs attention", () => {
     ["processing_failed", {}, "LeadOps couldn't process this enquiry after several tries. Please read it yourself."],
     ["manual_review", {}, "This one needs your judgement. LeadOps didn't prepare any change."],
     ["crm_check_incomplete", {}, "The check for existing customers didn't finish, so nothing was prepared."],
+    [
+      "manual_review",
+      { actions: [action({ kind: "mail.create_reply_draft", status: "proposed" })] },
+      "This one needs your judgement. No Salesforce change was prepared; a reply is ready for you to review.",
+    ],
+    [
+      "manual_review",
+      { actions: [action({ kind: "mail.create_reply_draft", status: "succeeded" })] },
+      "This one needs your judgement. No Salesforce change was prepared; the reply is saved in your Gmail drafts.",
+    ],
+    [
+      "crm_check_incomplete",
+      { actions: [action({ kind: "mail.create_reply_draft", status: "proposed" })] },
+      "The check for existing customers didn't finish. No Salesforce change was prepared; a reply is ready for you to review.",
+    ],
     ["processing_retrying", {}, "LeadOps couldn't process this yet. It will try again at the next sync."],
   ])("explains %s in plain words", (step, overrides, expected) => {
     expect(rowLine(attention(step, overrides as Partial<Enquiry>))).toBe(expected);

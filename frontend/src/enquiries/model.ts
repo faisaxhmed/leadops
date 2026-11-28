@@ -1,5 +1,6 @@
 import type { ActionSummary, Enquiry, Stage } from "../api/client";
 import { actionLine, customerName, priorityOf, subjectOf, type Priority } from "../overview/model";
+import { REPLY_KIND } from "../api/client";
 
 export type Category = "to-decide" | "needs-attention" | "done";
 export type SortOrder = "priority" | "newest";
@@ -37,10 +38,14 @@ export function stageOf(category: Category): Stage {
 // person must handle, and last those LeadOps will simply try again.
 const URGENCY = [
   "check_salesforce",
+  "check_gmail",
   "review_in_salesforce",
+  "review_in_gmail",
   "not_added",
+  "not_saved",
   "retry_possible",
   "adding_in_progress",
+  "saving_in_progress",
   "check_possible_match",
   "clarify_with_customer",
   "read_manually",
@@ -153,7 +158,12 @@ const MISSING: Record<string, string> = {
   company: "their company name",
 };
 
+function isReply(action: ActionSummary | undefined): boolean {
+  return action?.kind === REPLY_KIND;
+}
+
 function thing(action: ActionSummary | undefined): string {
+  if (isReply(action)) return "the reply draft";
   return isLead(action) ? "the new lead" : "the follow-up task";
 }
 
@@ -193,7 +203,17 @@ function attentionExplanation(enquiry: Enquiry, action: ActionSummary | undefine
     case "not_added":
       return `Salesforce didn't accept ${thing(action)}. Nothing was added.`;
     case "retry_possible":
-      return `${capitalise(thing(action))} wasn't added yet. You can try again.`;
+      return isReply(action)
+        ? "The reply draft wasn't saved in Gmail yet. You can try again."
+        : `${capitalise(thing(action))} wasn't added yet. You can try again.`;
+    case "check_gmail":
+      return "We're not sure the reply draft was saved in Gmail. Check Gmail before anything else.";
+    case "review_in_gmail":
+      return "The reply draft wasn't saved; something in Gmail needs a look.";
+    case "not_saved":
+      return "Gmail didn't accept the reply draft. Nothing was saved.";
+    case "saving_in_progress":
+      return "Saving the reply draft in Gmail now.";
     case "adding_in_progress":
       return `Adding ${thing(action)} to Salesforce now.`;
     case "check_possible_match":
@@ -208,10 +228,18 @@ function attentionExplanation(enquiry: Enquiry, action: ActionSummary | undefine
       return "LeadOps couldn't read this enquiry. Please read it yourself.";
     case "processing_failed":
       return "LeadOps couldn't process this enquiry after several tries. Please read it yourself.";
-    case "manual_review":
-      return "This one needs your judgement. LeadOps didn't prepare any change.";
-    case "crm_check_incomplete":
-      return "The check for existing customers didn't finish, so nothing was prepared.";
+    case "manual_review": {
+      const reply = replyWords(enquiry);
+      return reply
+        ? `This one needs your judgement. ${reply}`
+        : "This one needs your judgement. LeadOps didn't prepare any change.";
+    }
+    case "crm_check_incomplete": {
+      const reply = replyWords(enquiry);
+      return reply
+        ? `The check for existing customers didn't finish. ${reply}`
+        : "The check for existing customers didn't finish, so nothing was prepared.";
+    }
     case "processing_retrying":
       return "LeadOps couldn't process this yet. It will try again at the next sync.";
     default:
@@ -219,12 +247,26 @@ function attentionExplanation(enquiry: Enquiry, action: ActionSummary | undefine
   }
 }
 
+/** When no Salesforce change was prepared but a reply was, say so, so that "nothing was
+ * prepared" is said only when there is truly nothing. Null when there is no reply. */
+function replyWords(enquiry: Enquiry): string | null {
+  const reply = enquiry.actions.find(isReply);
+  if (!reply) return null;
+  if (reply.status === "succeeded") return "No Salesforce change was prepared; the reply is saved in your Gmail drafts.";
+  if (OPEN.has(reply.status)) return "No Salesforce change was prepared; a reply is ready for you to review.";
+  return "No Salesforce change was prepared.";
+}
+
 function doneOutcome(enquiry: Enquiry): string {
-  const added = enquiry.actions.filter((action) => action.status === "succeeded");
-  const declined = enquiry.actions.filter((action) => action.status === "rejected");
+  const crm = enquiry.actions.filter((action) => !isReply(action));
+  const added = crm.filter((action) => action.status === "succeeded");
+  const declined = crm.filter((action) => action.status === "rejected");
   const parts: string[] = [];
   if (added.some(isLead)) parts.push("Added as a new lead");
   if (added.some((action) => !isLead(action))) parts.push("Follow-up task added");
+  if (enquiry.actions.some((action) => isReply(action) && action.status === "succeeded")) {
+    parts.push("Reply saved as a Gmail draft");
+  }
   switch (enquiry.resolution) {
     case "added":
       return parts.join(" · ");
@@ -236,6 +278,8 @@ function doneOutcome(enquiry: Enquiry): string {
       return "Not a sales enquiry. Nothing to do.";
     case "existing_customer":
       return "Already a customer. Nothing to add.";
+    case "reply_saved":
+      return "Reply saved as a Gmail draft. Not sent.";
     default:
       return "Finished.";
   }

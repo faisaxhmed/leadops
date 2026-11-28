@@ -5,6 +5,12 @@ export type ActionSummary = components["schemas"]["ActionSummaryOut"];
 export type Overview = components["schemas"]["OverviewOut"];
 export type SyncRun = components["schemas"]["SyncRunOut"];
 export type Stage = Enquiry["stage"];
+export type Reply = components["schemas"]["ReplyOut"];
+export type ReplyVersion = components["schemas"]["ReplyVersionOut"];
+export type SaveReplyResult = components["schemas"]["SaveReplyOut"];
+
+/** The action kind of a customer reply saved as a Gmail draft (never sent). */
+export const REPLY_KIND = "mail.create_reply_draft";
 
 /** The header every state-changing request must carry (the API refuses it otherwise). */
 export const REQUEST_HEADER = "X-LeadOps-Request";
@@ -15,6 +21,8 @@ export class ApiError extends Error {
   constructor(
     readonly code: string,
     readonly httpStatus: number | null,
+    /** The API's error_code detail, when it gave one (for example which check blocked a reply). */
+    readonly detail: string | null = null,
   ) {
     super(code);
     this.name = "ApiError";
@@ -35,8 +43,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // An answer without JSON is handled below.
   }
   if (!response.ok) {
-    const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
-    throw new ApiError(typeof code === "string" ? code : "unexpected_response", response.status);
+    const error = (body as { error?: { code?: unknown; error_code?: unknown } } | null)?.error;
+    const code = error?.code;
+    const detail = typeof error?.error_code === "string" ? error.error_code : null;
+    throw new ApiError(typeof code === "string" ? code : "unexpected_response", response.status, detail);
   }
   if (body === null) {
     throw new ApiError("unexpected_response", response.status);

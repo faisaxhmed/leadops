@@ -72,4 +72,24 @@ describe("App", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("This page isn't available yet.");
     expect(screen.getByText(/Nothing has been changed/)).toBeInTheDocument();
   });
+
+  it("says integrations and replies are simulated only when served as the demonstration", () => {
+    stubApi();
+    const { unmount } = renderApp();
+    expect(screen.queryByRole("note")).toBeNull();
+    unmount();
+
+    const marker = document.createElement("meta");
+    marker.name = "leadops-mode";
+    marker.content = "demo";
+    document.head.append(marker);
+    try {
+      renderApp();
+      expect(screen.getByRole("note")).toHaveTextContent(
+        "Demo Gmail, Salesforce and the AI are simulated. Replies are hand-written examples, not AI output.",
+      );
+    } finally {
+      marker.remove();
+    }
+  });
 });

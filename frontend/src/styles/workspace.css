@@ -682,3 +682,24 @@
     white-space: nowrap;
   }
 }
+
+/* Offline demonstration only: a quiet note that integrations and replies are simulated. */
+
+.demo-notice {
+  margin: 0;
+  padding: 4px 16px;
+  background: #0e1b29;
+  color: var(--muted-on-ink);
+  font-family: var(--font-body);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.demo-notice strong {
+  margin-right: 5px;
+  color: var(--amber);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}

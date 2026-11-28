@@ -19,6 +19,7 @@ from leadops.evaluation.dataset import (
     load_dataset,
     load_split,
 )
+from leadops.evaluation.profile_changes import load_profile_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_DIR = ROOT / "evaluation" / "dataset"
@@ -112,9 +113,17 @@ def test_held_out_text_does_not_appear_outside_its_file(splits: dict[str, Datase
 # --- Consistency with the business profile -------------------------------------------
 
 
-def test_labels_were_written_against_the_shipped_profile(splits: dict[str, Dataset]) -> None:
-    for dataset in splits.values():
-        assert dataset.profile_fingerprint == PROFILE.fingerprint
+def test_labels_were_written_against_the_shipped_profile_or_a_recorded_earlier_one(
+    splits: dict[str, Dataset],
+) -> None:
+    # Labels are never rewritten to follow a rule change: a split may name an earlier
+    # profile only when recorded changes lead from it to the shipped one.
+    changes = load_profile_changes(DATASET_DIR / "profile_changes.yaml")
+    for split, dataset in splits.items():
+        labels: str = dataset.profile_fingerprint
+        if labels != PROFILE.fingerprint:
+            linked = changes.chain(labels, PROFILE.fingerprint) is not None
+            assert linked, f"{split}: no recorded change from {labels[:12]}"
 
 
 def test_service_names_are_profile_services_in_profile_order(cases: list[Case]) -> None:

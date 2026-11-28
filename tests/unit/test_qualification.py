@@ -741,3 +741,47 @@ def test_sender_identity_only_for_valid_senders() -> None:
         MessageSignals(sender_status="no_reply", sender_identity="a@example.com")
     with pytest.raises(ValidationError):
         MessageSignals(sender_status="valid")
+
+
+# --- OI-34: "cleaning of offices" with the shipped profile ---------------------------
+
+SHIPPED_PROFILE = load_business_profile(ROOT / "config" / "business_profile.yaml")
+
+
+def shipped_run(**overrides: Any) -> Any:
+    return qualify(outcome(details(**overrides)), message_signals(raw_email()), SHIPPED_PROFILE)
+
+
+def test_cleaning_of_offices_is_office_cleaning() -> None:
+    # The development run's real model wording for amb-05.
+    result = shipped_run(
+        intent_detail="Requests an offer for cleaning of offices and treatment rooms.",
+        requirements=["Cleaning of offices and treatment rooms", "Five days a week"],
+    )
+
+    assert result.classification == "qualified"
+    assert [match.service for match in result.service_matches] == ["Office cleaning"]
+
+
+def test_cleaning_of_offices_does_not_hide_an_excluded_service() -> None:
+    result = shipped_run(
+        intent_detail="Cleaning of offices and pest control in the basement",
+        requirements=["Cleaning of offices", "Pest control"],
+    )
+
+    assert result.classification == "manual_review"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cleaning of our house",
+        "Deep house cleaning of a flat",
+        "Clearing out old offices",
+        "Our offices need new furniture",
+    ],
+)
+def test_other_wording_about_offices_still_matches_no_office_cleaning(text: str) -> None:
+    result = shipped_run(intent_detail=text, requirements=[text])
+
+    assert "Office cleaning" not in {match.service for match in result.service_matches}

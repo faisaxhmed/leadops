@@ -39,6 +39,7 @@ actions with separate outcomes.
 """
 
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -53,18 +54,27 @@ from leadops.actions.gate import ExecutionResult, ReconcileResult
 
 logger = logging.getLogger(__name__)
 
-TOOLS = {"crm.create_lead": "create_lead", "crm.create_followup_task": "create_followup_task"}
+TOOLS = {
+    "crm.create_lead": "create_lead",
+    "crm.create_followup_task": "create_followup_task",
+    "mail.create_reply_draft": "create_reply_draft",
+}
 RECORD_PREFIXES = {"crm.create_lead": "00Q", "crm.create_followup_task": "00T"}
+# Gmail draft IDs (for example r-1234567890123456789).
+_DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 # Refusals that may clear without changing the action; the claim is voided back to the
 # status it came from. Any other refusal needs a person.
 TRANSIENT_REFUSALS = frozenset(
-    {"crm_unavailable", "store_unavailable", "expired", "key_field_not_unique"}
+    {"crm_unavailable", "store_unavailable", "expired", "key_field_not_unique", "gmail_unavailable"}
 )
 # Gate results that mean CRM data changed or a retry would send the same problem again.
-REVIEW_CODES = frozenset({"crm_changed", "target_missing", "target_ambiguous", "invalid_fields"})
+REVIEW_CODES = frozenset(
+    {"crm_changed", "target_missing", "target_ambiguous", "invalid_fields", "message_missing"}
+)
 # Failures that say a record with the action's key may already exist.
-KEY_CONFLICT_CODES = frozenset({"DUPLICATE_VALUE", "key_exists"})
+# draft_exists: a reply draft with the action's key is already in the Gmail thread.
+KEY_CONFLICT_CODES = frozenset({"DUPLICATE_VALUE", "key_exists", "draft_exists"})
 # Salesforce failures that are temporary; a person may allow a retry. Validation and
 # duplicate-rule failures are permanent and never retried.
 RETRYABLE_FAILURES = frozenset({"REQUEST_LIMIT_EXCEEDED", "UNABLE_TO_LOCK_ROW"})
@@ -328,7 +338,11 @@ class Executor:
 
 
 def _record_of(kind: str, record_id: str | None) -> bool:
-    return bool(record_id) and record_id.startswith(RECORD_PREFIXES[kind])
+    if not record_id:
+        return False
+    if kind in RECORD_PREFIXES:
+        return record_id.startswith(RECORD_PREFIXES[kind])
+    return bool(_DRAFT_ID.fullmatch(record_id))
 
 
 def _status_for(

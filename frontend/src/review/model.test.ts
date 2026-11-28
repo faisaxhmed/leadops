@@ -217,8 +217,8 @@ describe("decision-first summaries", () => {
       "More than one possible customer. The email address matches a record that belongs to a different company.",
       "It mentions both services you offer and ones you don't.",
       "Missing from the enquiry: their company name.",
-      "Step 1: The first and last name were split automatically. Check they're right.",
-      "Step 2 failed LeadOps' safety check and can't be shown or approved.",
+      "New lead: The first and last name were split automatically. Check they're right.",
+      "A proposed Salesforce change failed LeadOps' safety check and can't be shown or approved.",
     ]);
   });
 

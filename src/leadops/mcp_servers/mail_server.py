@@ -1,13 +1,20 @@
-"""MCP server with read-only tools for the Gmail test account.
+"""MCP server for the Gmail test account.
 
-Run with: python -m leadops.mcp_servers.mail_server --mode read
+Run with: python -m leadops.mcp_servers.mail_server --mode read (or --mode write)
+
+Read mode registers the read-only tools only. Write mode adds create_reply_draft and
+reconcile_action, both behind the approval gate (leadops.actions.mail_gate); they take
+no text, only an approved, claimed execution. There is no tool that sends email: the
+Gmail compose scope would permit sending, so LeadOps guarantees it by never
+implementing it.
 """
 
 import logging
 import re
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cache
 from typing import Annotated, Protocol
 
@@ -17,10 +24,14 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from leadops.config import Settings
+from leadops.actions import store
+from leadops.actions.gate import ExecutionResult, ReconcileResult
+from leadops.actions.mail_gate import DraftWriter, MailGate
+from leadops.config import Settings, StoreSettings
 from leadops.email_address import InvalidEmailError, parse_email
 from leadops.integrations.gmail_adapter import GmailAdapter, GmailAuthError, RawEmail
-from leadops.mcp_servers.toolsets import READ_ONLY, ToolsetMode, parse_mode
+from leadops.integrations.gmail_drafts import MailDrafts
+from leadops.mcp_servers.toolsets import CREATE, READ_ONLY, ToolsetMode, parse_mode
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +83,19 @@ def _identity(address: str) -> str | None:
         return None
 
 
+StoreOpener = Callable[[], tuple[sqlite3.Connection, sqlite3.Connection]]
+
+
 def create_server(
-    mode: ToolsetMode, mail: Callable[[], MailReader], lead_query: Callable[[], str]
+    mode: ToolsetMode,
+    mail: Callable[[], MailReader],
+    lead_query: Callable[[], str],
+    drafts: Callable[[], DraftWriter] | None = None,
+    store_opener: StoreOpener | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastMCP:
-    """Create the mail server. mail and lead_query are called on first use, not at startup."""
+    """Create the mail server. mail, lead_query, drafts and the store are used on first
+    use, not at startup. drafts and store_opener are used in write mode only."""
     server = FastMCP("leadops-mail")
 
     @server.tool(annotations=READ_ONLY)
@@ -121,14 +141,70 @@ def create_server(
             if _identity(email.from_address) == sender.identity
         ]
 
+    if mode == "write":
+        _add_write_tools(server, drafts, store_opener, clock)
     return server
+
+
+def _add_write_tools(
+    server: FastMCP,
+    drafts: Callable[[], DraftWriter] | None,
+    store_opener: StoreOpener | None,
+    clock: Callable[[], datetime],
+) -> None:
+    @cache
+    def gate() -> MailGate:
+        if store_opener is None or drafts is None:
+            raise sqlite3.OperationalError("no action database or Gmail writer configured")
+        readonly, consumer = store_opener()
+        return MailGate(readonly, consumer, drafts, clock)
+
+    @server.tool(annotations=CREATE)
+    def create_reply_draft(
+        execution_id: str, claim_token: str, payload_hash: str
+    ) -> ExecutionResult:
+        """Save the approved reply of a claimed execution as a Gmail draft. Never sends.
+
+        Takes no recipient, subject or text: only the stored, authorized reply is
+        written, after verification and single-use consumption.
+        """
+        try:
+            current = gate()
+        except (sqlite3.Error, OSError):
+            return ExecutionResult(status="refused", code="store_unavailable")
+        return current.execute(execution_id, claim_token, payload_hash)
+
+    @server.tool(annotations=READ_ONLY)
+    def reconcile_action(action_row: int, payload_hash: str) -> ReconcileResult:
+        """Report which LeadOps drafts with the action's key the Gmail thread holds.
+
+        absent, match, differs or multiple. Never writes.
+        """
+        try:
+            current = gate()
+        except (sqlite3.Error, OSError):
+            return ReconcileResult(status="refused", code="store_unavailable")
+        return current.reconcile(action_row, payload_hash)
 
 
 def main() -> None:
     mode = parse_mode()
     settings = cache(Settings)
+    opener: StoreOpener | None = None
+    writer: Callable[[], DraftWriter] | None = None
+    if mode == "write":
+        path = StoreSettings().db_path
+
+        def opener() -> tuple[sqlite3.Connection, sqlite3.Connection]:
+            return store.open_readonly(path), store.open_consumer(path)
+
+        writer = cache(lambda: MailDrafts(settings()))
     create_server(
-        mode, cache(lambda: GmailAdapter(settings())), lambda: settings().gmail_lead_query
+        mode,
+        cache(lambda: GmailAdapter(settings())),
+        lambda: settings().gmail_lead_query,
+        writer,
+        opener,
     ).run("stdio")
 
 

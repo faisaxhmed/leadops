@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from leadops.actions import store
-from leadops.actions.envelope import LeadAction, TaskAction, parse_canonical
+from leadops.actions.envelope import Envelope, parse_canonical
 from leadops.actions.store import ENABLED_AUTHORIZER_TYPES, ActionRow, Interface, StateConflict
 from leadops.config import ApprovalSettings
 
@@ -77,13 +77,11 @@ class ReviewItem:
     """What a reviewer is shown: the exact stored text, its hash and the current state."""
 
     action: ActionRow
-    envelope: LeadAction | TaskAction
+    envelope: Envelope
     grant: Grant | None
 
 
-def load_verified_action(
-    conn: sqlite3.Connection, row_id: int
-) -> tuple[ActionRow, LeadAction | TaskAction]:
+def load_verified_action(conn: sqlite3.Connection, row_id: int) -> tuple[ActionRow, Envelope]:
     try:
         action = store.get_action(conn, row_id)
     except LookupError:

@@ -409,6 +409,29 @@
         "title": "ApprovalOut",
         "type": "object"
       },
+      "ComposeReplyRequest": {
+        "additionalProperties": false,
+        "description": "A reply written by a person when there is no current version.",
+        "properties": {
+          "body": {
+            "maxLength": 12000,
+            "title": "Body",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reviewer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "reviewer_id"
+        ],
+        "title": "ComposeReplyRequest",
+        "type": "object"
+      },
       "DecisionRequest": {
         "additionalProperties": false,
         "description": "Approve, reject, revoke, execute or retry one action.",
@@ -1100,6 +1123,217 @@
         "title": "ReconcileRequest",
         "type": "object"
       },
+      "ReplyEnvelopeOut": {
+        "description": "reply is null when the enquiry was not eligible for a reply.",
+        "properties": {
+          "reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "reply"
+        ],
+        "title": "ReplyEnvelopeOut",
+        "type": "object"
+      },
+      "ReplyOut": {
+        "description": "An enquiry's customer reply. Recipient and subject are fixed by LeadOps. A model\ndraft that failed its checks has no text (ai_draft_status blocked); can_compose\ntells the interface to offer an empty editor instead.",
+        "properties": {
+          "ai_block_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Block Reason"
+          },
+          "ai_draft_status": {
+            "title": "Ai Draft Status",
+            "type": "string"
+          },
+          "can_compose": {
+            "title": "Can Compose",
+            "type": "boolean"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyVersionOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft_kind": {
+            "title": "Draft Kind",
+            "type": "string"
+          },
+          "no_recipient_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Recipient Reason"
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient"
+          },
+          "recipient_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient Source"
+          },
+          "required_topics": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Topics",
+            "type": "array"
+          },
+          "stated_email_differs": {
+            "title": "Stated Email Differs",
+            "type": "boolean"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient",
+          "recipient_source",
+          "no_recipient_reason",
+          "stated_email_differs",
+          "subject",
+          "draft_kind",
+          "required_topics",
+          "ai_draft_status",
+          "ai_block_reason",
+          "current",
+          "can_compose"
+        ],
+        "title": "ReplyOut",
+        "type": "object"
+      },
+      "ReplyVersionOut": {
+        "description": "The current reply version: its text exactly as it would be saved.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "payload_hash": {
+            "title": "Payload Hash",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "row_id",
+          "version",
+          "status",
+          "payload_hash",
+          "attempts",
+          "body",
+          "source",
+          "warnings",
+          "draft_id",
+          "error_code"
+        ],
+        "title": "ReplyVersionOut",
+        "type": "object"
+      },
       "ReportOut": {
         "description": "The outcome of an attempt or reconciliation: the action's status afterwards and\na fixed code.",
         "properties": {
@@ -1170,6 +1404,91 @@
           "report"
         ],
         "title": "RetryOut",
+        "type": "object"
+      },
+      "ReviseReplyRequest": {
+        "additionalProperties": false,
+        "description": "A person's edit of the current reply version shown with this hash.",
+        "properties": {
+          "body": {
+            "maxLength": 12000,
+            "title": "Body",
+            "type": "string"
+          },
+          "payload_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Payload Hash",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reviewer Id",
+            "type": "string"
+          },
+          "row_id": {
+            "minimum": 1.0,
+            "title": "Row Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_id",
+          "payload_hash",
+          "body",
+          "reviewer_id"
+        ],
+        "title": "ReviseReplyRequest",
+        "type": "object"
+      },
+      "SaveReplyOut": {
+        "properties": {
+          "reply": {
+            "$ref": "#/components/schemas/ReplyOut"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ReportOut"
+          }
+        },
+        "required": [
+          "report",
+          "reply"
+        ],
+        "title": "SaveReplyOut",
+        "type": "object"
+      },
+      "SaveReplyRequest": {
+        "additionalProperties": false,
+        "description": "Approve exactly this reply version and save it as a Gmail draft (never sent).\nacknowledge_warnings confirms the check warnings shown for a person's text.",
+        "properties": {
+          "acknowledge_warnings": {
+            "default": false,
+            "title": "Acknowledge Warnings",
+            "type": "boolean"
+          },
+          "payload_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Payload Hash",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reviewer Id",
+            "type": "string"
+          },
+          "row_id": {
+            "minimum": 1.0,
+            "title": "Row Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_id",
+          "payload_hash",
+          "reviewer_id"
+        ],
+        "title": "SaveReplyRequest",
         "type": "object"
       },
       "SearchOut": {
@@ -2043,6 +2362,198 @@
           }
         },
         "summary": "Run Plan"
+      }
+    },
+    "/api/enquiries/{gmail_id}/reply": {
+      "get": {
+        "operationId": "get_reply_api_enquiries__gmail_id__reply_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gmail_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Gmail Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyEnvelopeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reply"
+      }
+    },
+    "/api/enquiries/{gmail_id}/reply/compose": {
+      "post": {
+        "operationId": "compose_reply_api_enquiries__gmail_id__reply_compose_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gmail_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Gmail Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposeReplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compose Reply"
+      }
+    },
+    "/api/enquiries/{gmail_id}/reply/revise": {
+      "post": {
+        "description": "Save an edited body as a new version; any approval of the old one is void.",
+        "operationId": "revise_reply_api_enquiries__gmail_id__reply_revise_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gmail_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Gmail Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviseReplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revise Reply"
+      }
+    },
+    "/api/enquiries/{gmail_id}/reply/save": {
+      "post": {
+        "description": "Approve exactly this version and save it as a Gmail draft. Never sends.",
+        "operationId": "save_reply_api_enquiries__gmail_id__reply_save_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gmail_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9]{1,64}$",
+              "title": "Gmail Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveReplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveReplyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Reply"
       }
     },
     "/api/overview": {

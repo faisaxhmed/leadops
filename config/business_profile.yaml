@@ -21,13 +21,24 @@ services:
       - cleaning our offices
       - cleaning of our office
       - cleaning of our offices
+      - cleaning of offices
       - workplace cleaning
+    # What the business needs to know to prepare an offer. Drafted replies may ask
+    # about these; they never change a qualification decision.
+    ask:
+      - the approximate floor area
+      - how often and at what times of day the cleaning is needed
+      - the address of the premises
   - name: Window cleaning
     keywords:
       - window washing
       - clean the windows
       - cleaning the windows
       - windows cleaned
+    ask:
+      - roughly how many windows there are, or how much glass
+      - whether the windows need cleaning inside, outside or both
+      - the address and any access issues, such as height
   - name: Floor care
     keywords:
       - floor cleaning
@@ -35,6 +46,10 @@ services:
       - floor scrubbing
       - carpet cleaning
       - floor maintenance
+    ask:
+      - the type of floor
+      - the approximate floor area
+      - the address of the premises
   - name: Post-construction cleaning
     keywords:
       - post construction clean
@@ -43,6 +58,10 @@ services:
       - after the renovation
       - after renovation cleaning
       - construction cleanup
+    ask:
+      - the approximate floor area
+      - when the site will be ready for cleaning
+      - the address of the premises
 
 # Services the business does not offer. An enquiry that matches only these is out of
 # scope; one that matches these and an offered service goes to manual review.
@@ -78,3 +97,11 @@ urgency:
     - not urgent
     - no rush
     - no hurry
+
+# What happens next, in the business's own words. LeadOps adds the sentence for the
+# draft kind to every drafted reply, word for word, before the sign-off; the model is
+# never asked to promise anything itself. Words only: no numbers, dates, addresses,
+# links or placeholders.
+next_steps:
+  reply: Our team will review your request and contact you about the next steps.
+  clarification: Once we have this information, our team will review your request and contact you about the next steps.

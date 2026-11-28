@@ -149,6 +149,14 @@
   gap: 21px;
 }
 
+/* Left column: the plan card (Salesforce changes and the customer reply). */
+
+.review-main {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+}
+
 /* Plan card */
 
 .recommendation {
@@ -785,4 +793,317 @@
 .step__meta--problem {
   color: var(--alert-text);
   font-weight: 600;
+}
+
+/* The plan: the Salesforce changes and the customer reply as one list, each with its
+   checkbox (or step number), what LeadOps has already done, and one approval footer. */
+
+.plan-items .step {
+  align-items: start;
+}
+
+.plan-item__marker {
+  display: flex;
+  justify-content: center;
+  padding-top: 1px;
+}
+
+.plan-check {
+  width: 17px;
+  height: 17px;
+  margin: 3px 0 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.plan-check:disabled {
+  cursor: not-allowed;
+}
+
+.plan-check:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.plan-icon {
+  width: 19px;
+  height: 19px;
+  margin-top: 3px;
+  color: var(--mist);
+}
+
+.plan-quiet {
+  margin-top: 6px;
+  color: var(--label);
+  font-size: 12px;
+}
+
+.plan-notice {
+  margin-bottom: 18px;
+}
+
+.item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 15px;
+  margin-top: 9px;
+}
+
+.item-actions__note {
+  color: var(--label);
+  font-size: 11.5px;
+}
+
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 13.5px;
+  border: 1.5px solid var(--ink);
+  border-radius: 7.5px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 15px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: rgb(21 38 56 / 0.06);
+}
+
+.secondary-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.secondary-button:focus-visible,
+.text-action:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+/* The reply as an email: who it goes to, the subject and the text, read like a message. */
+
+.mail-preview {
+  margin-top: 10.5px;
+  overflow: hidden;
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  background: #fffdf9;
+}
+
+.mail-preview__head {
+  display: grid;
+  gap: 4.5px;
+  margin: 0;
+  padding: 9px 13.5px;
+  border-bottom: 1px solid var(--panel-line);
+  background: var(--paper);
+}
+
+.mail-preview__row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 9px;
+  align-items: baseline;
+}
+
+.mail-preview__row dt {
+  color: var(--label);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.mail-preview__row dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.mail-preview__value {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.mail-preview__note {
+  display: block;
+  color: var(--label);
+  font-size: 11.5px;
+}
+
+.mail-preview__body {
+  padding: 12px 15px 13.5px;
+}
+
+.mail-preview__text {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mail-preview__body .reply-editor {
+  margin-top: 0;
+}
+
+.mail-preview__foot {
+  padding: 6px 15px 7.5px;
+  border-top: 1px solid var(--panel-line);
+  color: var(--label);
+  font-size: 11.5px;
+}
+
+.reply-note {
+  margin-top: 7.5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.reply-editor {
+  display: grid;
+  gap: 4.5px;
+}
+
+.reply-editor__label {
+  color: var(--label);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.reply-editor__text {
+  width: 100%;
+  margin: 0;
+  padding: 10.5px 12px;
+  border: 1px solid rgb(21 38 56 / 0.18);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 19.5px;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
+.reply-editor__text:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
+.reply-warnings {
+  margin-top: 10.5px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--risk-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.reply-warnings__title {
+  font-weight: 800;
+}
+
+.reply-warnings ul {
+  margin: 3px 0 6px;
+  padding-left: 18px;
+}
+
+.reply-warnings__confirm {
+  display: flex;
+  align-items: center;
+  gap: 7.5px;
+  font-weight: 700;
+}
+
+/* What LeadOps did: only what succeeded, in sage (completed). */
+
+.outcomes {
+  margin-top: 10.5px;
+  padding: 12px 15px 13.5px;
+  border-radius: 10px;
+  background: #edf3ee;
+}
+
+.recommendation > .outcomes:last-child {
+  margin-bottom: 18px;
+}
+
+.outcomes__title {
+  color: var(--sage-text);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.outcomes__list {
+  display: grid;
+  gap: 7.5px;
+  margin-top: 7.5px;
+  padding: 0;
+  list-style: none;
+}
+
+.outcome {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.outcome__check {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--sage-dot);
+}
+
+.outcome__title {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+
+.outcome__detail {
+  display: block;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 16.5px;
+  overflow-wrap: anywhere;
+}
+
+.gmail-handoff {
+  display: grid;
+  justify-items: start;
+  gap: 9px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(61 106 78 / 0.2);
+}
+
+.gmail-handoff__text {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.gmail-handoff .exact {
+  width: 100%;
+  padding-bottom: 0;
 }

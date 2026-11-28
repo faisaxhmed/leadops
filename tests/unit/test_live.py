@@ -126,7 +126,8 @@ def test_only_write_tools_starts_a_write_mode_server() -> None:
     assert modes == {
         "list_enquiries": [("mail", "read")],
         "__call__": [("mail", "read"), ("crm", "read")],
-        "write_tools": [("crm", "write")],
+        # The CRM server for Lead and Task actions, the mail server for reply drafts.
+        "write_tools": [("crm", "write"), ("mail", "write")],
     }
 
 

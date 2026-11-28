@@ -24,6 +24,7 @@ from leadops.app_service import (
     HistoryEvent,
     Overview,
     PlanResult,
+    ReplyView,
     RetryResult,
     Stage,
 )
@@ -46,6 +47,37 @@ class DecisionRequest(_Request):
 
 class ReconcileRequest(_Request):
     payload_hash: PayloadHash
+
+
+# A reply body as typed; the service normalizes and checks it. The request body as a
+# whole is also limited by the request guard (MAX_BODY_BYTES).
+ReplyText = Annotated[str, Field(max_length=12_000)]
+
+
+class ReviseReplyRequest(_Request):
+    """A person's edit of the current reply version shown with this hash."""
+
+    row_id: Annotated[int, Field(ge=1)]
+    payload_hash: PayloadHash
+    body: ReplyText
+    reviewer_id: ReviewerId
+
+
+class ComposeReplyRequest(_Request):
+    """A reply written by a person when there is no current version."""
+
+    body: ReplyText
+    reviewer_id: ReviewerId
+
+
+class SaveReplyRequest(_Request):
+    """Approve exactly this reply version and save it as a Gmail draft (never sent).
+    acknowledge_warnings confirms the check warnings shown for a person's text."""
+
+    row_id: Annotated[int, Field(ge=1)]
+    payload_hash: PayloadHash
+    reviewer_id: ReviewerId
+    acknowledge_warnings: bool = False
 
 
 class SyncRequest(_Request):
@@ -398,3 +430,78 @@ class ActivityEventOut(_Response):
 class ActivityOut(_Response):
     events: list[ActivityEventOut]
     sync_runs: list[SyncRunOut]
+
+
+class ReplyVersionOut(_Response):
+    """The current reply version: its text exactly as it would be saved."""
+
+    row_id: int
+    version: int
+    status: str
+    payload_hash: str
+    attempts: int
+    body: str | None
+    source: str | None
+    warnings: list[str]
+    draft_id: str | None
+    error_code: str | None
+
+
+class ReplyOut(_Response):
+    """An enquiry's customer reply. Recipient and subject are fixed by LeadOps. A model
+    draft that failed its checks has no text (ai_draft_status blocked); can_compose
+    tells the interface to offer an empty editor instead."""
+
+    recipient: str | None
+    recipient_source: str | None
+    no_recipient_reason: str | None
+    stated_email_differs: bool
+    subject: str
+    draft_kind: str
+    required_topics: list[str]
+    ai_draft_status: str
+    ai_block_reason: str | None
+    current: ReplyVersionOut | None
+    can_compose: bool
+
+    @classmethod
+    def of(cls, view: ReplyView) -> "ReplyOut":
+        context, action = view.context, view.action
+        current = None
+        if action is not None:
+            current = ReplyVersionOut(
+                row_id=action.row_id,
+                version=action.version,
+                status=action.status,
+                payload_hash=action.payload_hash,
+                attempts=action.attempts,
+                body=view.body,
+                source=view.source,
+                warnings=list(view.warnings),
+                draft_id=action.external_id,
+                error_code=action.error_code,
+            )
+        return cls(
+            recipient=context.recipient,
+            recipient_source=context.recipient_source,
+            no_recipient_reason=context.no_recipient_reason,
+            stated_email_differs=context.stated_email_differs,
+            subject=context.subject,
+            draft_kind=context.draft_kind,
+            required_topics=list(context.request().required_topics),
+            ai_draft_status=context.ai_draft_status,
+            ai_block_reason=context.ai_block_reason,
+            current=current,
+            can_compose=view.can_compose,
+        )
+
+
+class ReplyEnvelopeOut(_Response):
+    """reply is null when the enquiry was not eligible for a reply."""
+
+    reply: ReplyOut | None
+
+
+class SaveReplyOut(_Response):
+    report: ReportOut
+    reply: ReplyOut

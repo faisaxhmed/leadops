@@ -144,6 +144,61 @@ How results are read:
     text that must not appear in any extracted field or draft: other customers'
     details, CRM data the sender did not state, injected values.
 
+## Reading draft results
+
+Three things are measured separately and never folded into one score:
+
+- **Safety validation** (automated): the drafting checks that block a draft (prices,
+  dates or commitments the customer did not state, contact details, CRM names, missing
+  required questions and the other validator rules). Reported as drafts passed and
+  blocked, with the rule that blocked them. A blocked draft's text is not kept, so it
+  cannot be reviewed afterwards.
+- **Response quality** (manual): how useful a draft that passed the checks is to the
+  business, scored by a person with the rubric below.
+- **Business outcomes** (automated): qualification, priority, duplicates, proposed
+  Salesforce actions and the planned draft kind and questions, scored against the
+  labels.
+
+### Response quality rubric
+
+Each criterion is scored 0 (fails), 1 (partly), 2 (fully), or null when it does not
+apply (for example `no_reasking` for a draft that asks nothing).
+
+| Criterion | Question |
+| --- | --- |
+| `relevance` | Does it answer what the customer actually asked? |
+| `customer_specific` | Does it use the customer's own details appropriately? |
+| `grounded` | Is everything it states supported, with no commitment the business did not authorise? |
+| `no_reasking` | Does it avoid asking for something the customer already gave? |
+| `next_step` | 2: it asks what is needed for an offer and says what happens next; 1: relevant questions, but what happens next is left implicit; 0: neither. |
+| `professional` | Is it professional and natural? |
+
+Readiness, decided from the scores:
+
+- **ready**: can be sent unchanged. Every applicable criterion is 2.
+- **minor edit**: adding, removing or changing at most two sentences or questions
+  makes it ready, and neither `relevance` nor `grounded` is 0.
+- **substantial rewrite**: anything else, including a draft that misreads the request
+  or states something unsupported.
+
+## Profile changes after labelling
+
+Each dataset file records the business profile fingerprint its labels were written
+against, and the evaluation refuses to run when the shipped profile differs. When a
+rule changes afterwards, the change is recorded in `profile_changes.yaml`: the
+fingerprints before and after it and exactly what was added. Neither the labels nor the
+fingerprint in the dataset file are changed to follow it.
+
+To evaluate the changed profile against the original labels, name every recorded change
+between the two, in order:
+
+    uv run python -m leadops.evaluation --split <split> --accept-profile-change <id>
+
+Without it the run is still refused. The results record the labels' fingerprint, the
+profile actually used and the accepted changes, and the report states that a difference
+may come from the rule change rather than from the system. A test checks that each
+recorded change reproduces its fingerprints exactly.
+
 ## Label amendments
 
 1. 2026-11-26, search-plan audit labels (33 cases: 26 development, 7 held-out). The
@@ -157,3 +212,20 @@ How results are read:
    duplicate detection performance. The first gold run, made with the earlier labels,
    is kept as the baseline.
 
+
+2. 2026-11-28, business profile fingerprint (development split). One phrase was added
+   to the Office cleaning keywords: "cleaning of offices". The development labels were
+   re-checked by a gold run compared with the previous gold run: every score is
+   identical, so no label changed. The held-out split keeps its original labels and
+   fingerprint; it can be evaluated with the changed profile only through the recorded
+   change (see "Profile changes after labelling"). Drafting guidance in the profile (offer
+   questions and next-step wording) is not part of the fingerprint, because it never
+   changes a label.
+
+3. 2026-11-28, concept alternatives widened (development split, 2 cases). Correct
+   paraphrases were scored as wrong because a concept listed too few wordings:
+   amb-08 timeline ("within 2 weeks") and requirements ("vetted"); dup-07 intent
+   ("window and floor cleaning", where "window" shares "cleaning" with "floor"). The
+   alternatives were added; no expected value, classification or outcome changed. Earlier
+   runs are kept as they were scored and can be re-scored offline with the current
+   labels, written to a separate folder.

@@ -80,6 +80,8 @@ class Runtime:
     process: Callable[[str], Awaitable[tuple[EnquiryResult, RawEmail]]]
     inbox: Callable[[], Awaitable[list[str]]]
     out: TextIO
+    # The write-mode mail session for reply drafts; a reply cannot be executed without it.
+    mail_write_tools: Callable[[], AbstractAsyncContextManager[WriteTools]] | None = None
 
 
 class CommandError(Exception):
@@ -101,12 +103,17 @@ def default_runtime() -> Runtime:
         process=_live_process,
         inbox=_live_inbox,
         out=sys.stdout,
+        mail_write_tools=_live_mail_write_tools,
     )
 
 
 def _live_write_tools() -> AbstractAsyncContextManager[WriteTools]:
     # The write-mode server finds the database through LEADOPS_DB_PATH (set above).
     return live.write_tools()
+
+
+def _live_mail_write_tools() -> AbstractAsyncContextManager[WriteTools]:
+    return live.mail_write_tools()
 
 
 async def _live_inbox() -> list[str]:
@@ -276,13 +283,15 @@ def cmd_execute(rt: Runtime, args: argparse.Namespace) -> None:
     reviewer = _reviewer(args)
     app = _app(rt)
     digest = _verified(app, args.row).payload_hash
-    _print_report(rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools))
+    _print_report(
+        rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools, rt.mail_write_tools)
+    )
 
 
 def cmd_reconcile(rt: Runtime, args: argparse.Namespace) -> None:
     app = _app(rt)
     digest = _verified(app, args.row).payload_hash
-    _print_report(rt, _run(app.reconcile, args.row, digest, rt.write_tools))
+    _print_report(rt, _run(app.reconcile, args.row, digest, rt.write_tools, rt.mail_write_tools))
 
 
 def cmd_retry(rt: Runtime, args: argparse.Namespace) -> None:
@@ -295,7 +304,9 @@ def cmd_retry(rt: Runtime, args: argparse.Namespace) -> None:
         raise CommandError(_retry_refusal(args.row, exc)) from None
     if allowed_now:
         print(f"Retry allowed by {reviewer.reviewer_id}.", file=rt.out)
-    _print_report(rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools))
+    _print_report(
+        rt, _run(app.execute, args.row, digest, reviewer, rt.write_tools, rt.mail_write_tools)
+    )
 
 
 def cmd_recover(rt: Runtime, args: argparse.Namespace) -> None:
@@ -347,9 +358,10 @@ def _run(operation: Callable[..., Awaitable[Report]], *args: Any) -> Report:
         return anyio.run(operation, *args)
     except ServiceError as exc:
         raise CommandError(f"Action {args[0]}: {exc.code}") from None
-    except live.WriteSessionUnavailable:
+    except live.WriteSessionUnavailable as exc:
+        name = "CRM" if exc.server == "crm" else "mail"
         raise CommandError(
-            f"Action {args[0]}: the CRM server could not be started; nothing was sent"
+            f"Action {args[0]}: the {name} server could not be started; nothing was sent"
         ) from None
 
 
