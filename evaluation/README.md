@@ -1,8 +1,10 @@
 # Evaluation dataset
 
 50 synthetic, hand-labelled enquiries for the Brightwell Facility Services profile
-(`config/business_profile.yaml`). Every person, company, address and CRM record is
-fictional.
+(`config/business_profile.yaml`). Every person, company, address and CRM record was
+constructed for testing, not taken from real customers. Some names, email addresses or
+domains may coincidentally match real people or organisations; any such match is
+unintended.
 
 | Split | File | Cases | Use |
 |---|---|---|---|
@@ -229,3 +231,15 @@ recorded change reproduces its fingerprints exactly.
    alternatives were added; no expected value, classification or outcome changed. Earlier
    runs are kept as they were scored and can be re-scored offline with the current
    labels, written to a separate folder.
+
+4. 2026-12-02, header comment only (both splits). The first comment line saying every
+   name, company, address and record is fictional was replaced by the constructed-for-
+   testing wording above. No case, label or other content changed (the parsed files are
+   identical), and no evaluation was re-run. The file bytes changed, so the dataset
+   SHA-256 recorded in a run's metadata matches the file as it was when that run was
+   made, not the current file: held-out 0fd43f61ff5b499d693752081898d54601ead5d1d2184d919cc903fb1700794e
+   before this change, e1cd63d1feb5575bc0849b8679e175f3701f4c847a2ac02c0d320c9f393065b6 after;
+   development 53baf6f6dd87067f77c4e6c0bfebca12120159608ce8f06253179c612aa79a0f before,
+   a03fda5871ac8bfef1d4f2c795a99ab147b6d6b956fa0801ffdf0b5a390f2a77 after (hashes of the
+   files as checked out with Windows line endings). The measured runs used the earlier
+   files, which remain in the repository history.

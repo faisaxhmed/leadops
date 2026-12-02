@@ -1,6 +1,7 @@
 # Development split: 40 labelled synthetic enquiries for Brightwell Facility Services.
 # Used for prompt and rule development. Labelling rules: evaluation/README.md.
-# Every name, company, address and record is fictional.
+# Every name, company, address and record was constructed for testing, not taken from
+# real customers; some may coincidentally match real people or organisations.
 # Label amendment 2026-11-26 (search-plan audit labels only): where the Gmail sender has
 # the same identity as the extracted email, the expected skipped searches now include
 # {kind: email_domain, reason: same_domain}, matching the documented planner behaviour
