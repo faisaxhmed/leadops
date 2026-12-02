@@ -6,6 +6,8 @@ LeadOps reads enquiries from a Gmail inbox and checks each one against Salesforc
 
 It is a working, evaluated portfolio MVP connected to a real Gmail test account and a real Salesforce Developer org, using synthetic data only. It is not a production system; see [Limitations](#known-limitations).
 
+**[Read the engineering case study (PDF, 2 pages) →](docs/LeadOps_Case_Study_2026.pdf)** It covers the motivation, key engineering decisions, evaluation findings and lessons learned.
+
 ![The Review screen: one enquiry with its proposed Salesforce lead, follow-up task and reply draft, waiting for approval](docs/images/review.png)
 
 <sub>Offline demo mode: synthetic enquiries, with Salesforce, Gmail and the AI simulated. The screens are the same as with the live integrations.</sub>
