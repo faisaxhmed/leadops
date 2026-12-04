@@ -243,3 +243,44 @@ recorded change reproduces its fingerprints exactly.
    a03fda5871ac8bfef1d4f2c795a99ab147b6d6b956fa0801ffdf0b5a390f2a77 after (hashes of the
    files as checked out with Windows line endings). The measured runs used the earlier
    files, which remain in the repository history.
+
+5. 2026-12-04, contact data sanitised before publication (both splits and the test
+   fixtures, in every commit of the repository history). Values that could belong to
+   real people were replaced with fictional ones:
+   - email addresses at personal mail providers: `-synthetic` was added to the part
+     before the @ (`<name>@gmail.com` became `<name>-synthetic@gmail.com`). The
+     provider domain is kept, so these senders are still treated as free email
+     addresses and every planned search, duplicate status and outcome is unchanged;
+   - phone numbers: the first digit became 0 (`9xx xx xxx` became `0xx xx xxx`), a
+     form not normally issued as a Norwegian subscriber number. Digits and spacing are
+     kept, so the drafting check for phone numbers treats them the same;
+   - in the test fixtures, the demo company's two `.no` domains became the reserved
+     `nordvik-logistics.example` and `nordvik.example`. The two Review screenshots,
+     which showed one of these addresses, were removed from the earlier commits and
+     retaken.
+   - in the development split, two sender domains that read as personal names became
+     reserved `.example` domains (the name before the dot is kept).
+   Only the `.example` domains are reserved and can never receive mail. The other
+   replacement addresses use real mail providers, so they are not guaranteed to be
+   unregistered or undeliverable, and the phone numbers are not guaranteed never to be
+   in use. They are test data only: never send mail to, or call, any address or
+   number in this dataset or the tests.
+
+   Commit messages, authors and dates were kept; commit hashes changed. Gold runs on
+   both splits with the original and the sanitised files give identical scores, labels
+   and case outputs once the replaced values are mapped; only timings and the dataset
+   SHA-256 differ. After the change: development
+   d9fa1b0f862193d422fb1dc5db30546ff03a5dfb644c7467ef05fd6835725945, held-out
+   27f308ccdb14f8e7850ed71af8ba01dd88d3f9f8a85205350d53f1bb03a00065 (as checked out
+   with Windows line endings). The model runs were made with the original files; their
+   results are reported as measured and were not re-run.
+
+   Where the originals are kept: the original repository, with its unchanged history
+   and the dataset files as they were measured, and the stored run outputs (which are
+   never committed) are kept privately by the author. The dataset SHA-256 values in
+   amendment 4 and in each run's metadata identify those original files, so they do
+   not match any file in this repository's history; where amendment 4 says the earlier
+   files remain in the repository history, this refers to that original repository. A
+   recorded model run re-scored against the current labels would count the replaced
+   values as extraction errors; recorded runs are compared only with the labels they
+   were scored against.

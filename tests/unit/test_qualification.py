@@ -255,7 +255,8 @@ def test_reply_like_local_parts_are_not_no_reply() -> None:
 
 def test_extracted_email_matching_the_sender_does_not_differ() -> None:
     result = run(
-        details(email="Ingrid@Nordvik-Logistics.example"), from_address="Ingrid@nordvik-logistics.example"
+        details(email="Ingrid@Nordvik-Logistics.example"),
+        from_address="Ingrid@nordvik-logistics.example",
     )
 
     assert result.contact.differs_from_sender is False

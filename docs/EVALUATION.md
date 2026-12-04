@@ -16,7 +16,7 @@ Results are reported in three layers:
 
 ## Method
 
-- **Dataset:** 50 synthetic, hand-labelled enquiries for a fictional cleaning business, in six categories: straightforward, incomplete, ambiguous, unqualified, duplicate and adversarial. There are 40 development cases and 10 held-out cases.
+- **Dataset:** 50 synthetic, hand-labelled enquiries for a fictional cleaning business, in six categories: straightforward, incomplete, ambiguous, unqualified, duplicate and adversarial. There are 40 development cases and 10 held-out cases. Before publication, email addresses at personal mail providers and phone numbers in the cases were replaced with fictional values; these are not guaranteed to be undeliverable or unused, so they are test data only. The runs on this page were made with the original files; the change leaves every gold result unchanged (amendment 5 in [evaluation/README.md](../evaluation/README.md)).
 - **CRM:** simulated per case, so duplicate scenarios are reproducible. No live Gmail or Salesforce calls are made during evaluation.
 - **Model:** `claude-haiku-5-5` for both extraction and drafting.
 - **Runs:**

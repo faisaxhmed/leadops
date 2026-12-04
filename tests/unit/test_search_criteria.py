@@ -56,7 +56,9 @@ def test_email_domain_is_lowercased() -> None:
 
 
 def test_free_mail_address_is_allowed_as_exact_email() -> None:
-    assert parse_search_criteria(email="kari-synthetic@gmail.com").email == "kari-synthetic@gmail.com"
+    email = "kari-synthetic@gmail.com"
+
+    assert parse_search_criteria(email=email).email == email
 
 
 @pytest.mark.parametrize(
@@ -117,7 +119,9 @@ def test_every_free_domain_is_lowercase_ascii() -> None:
     assert all(domain.isascii() and domain == domain.lower() for domain in FREE_DOMAINS)
 
 
-@pytest.mark.parametrize("domain", ["gmail.co", "notgmail.com", "mail.gmail.com", "nordvik.example"])
+@pytest.mark.parametrize(
+    "domain", ["gmail.co", "notgmail.com", "mail.gmail.com", "nordvik.example"]
+)
 def test_similar_company_domains_are_allowed(domain: str) -> None:
     assert parse_search_criteria(email_domain=domain).email_domain == domain
 

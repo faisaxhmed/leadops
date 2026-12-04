@@ -124,7 +124,9 @@ def test_sender_with_the_same_identity_is_not_searched_twice() -> None:
     assert SkippedSearch(kind="email_domain", reason="same_domain") in result.skipped
 
 
-@pytest.mark.parametrize("sender", ["", "not an address", "noreply@nordvik.example", "postmaster@x.no"])
+@pytest.mark.parametrize(
+    "sender", ["", "not an address", "noreply@nordvik.example", "postmaster@x.no"]
+)
 def test_unusable_sender_is_skipped(sender: str) -> None:
     result = plan(sender=sender)
 
@@ -135,7 +137,10 @@ def test_unusable_sender_is_skipped(sender: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("address", ["kari-synthetic@gmail.com", "kari-synthetic@Proton.me", "kari-synthetic@online.no"])
+@pytest.mark.parametrize(
+    "address",
+    ["kari-synthetic@gmail.com", "kari-synthetic@Proton.me", "kari-synthetic@online.no"],
+)
 def test_free_mail_domains_are_not_searched(address: str) -> None:
     result = plan(email=address, sender="")
 

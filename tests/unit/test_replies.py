@@ -147,7 +147,10 @@ def test_a_checked_model_draft_becomes_version_1(conn: sqlite3.Connection) -> No
     # The checked model text, with the business's confirmation of the matched service.
     assert action.payload.body.startswith(REPLY_BODY.rsplit("\n\n", 1)[0])
     assert "Office cleaning is one of the services we offer." in action.payload.body
-    assert (action.target.thread_id, action.target.in_reply_to) == ("thread-1", "<m1@nordvik.example>")
+    assert (action.target.thread_id, action.target.in_reply_to) == (
+        "thread-1",
+        "<m1@nordvik.example>",
+    )
 
     row = replies.store_reply_plan(conn, plan, actor="leadops", now=NOW)
     assert store.get_action(conn, row).status == "proposed"
